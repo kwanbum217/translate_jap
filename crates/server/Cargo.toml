@@ -1,0 +1,16 @@
+[package]
+name = "translate-jap-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "translate_jap_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "translate-jap"
+path = "src/main.rs"
+
+[dependencies]
+translate-jap-core = { path = "../core" }

@@ -1,12 +1,6 @@
 target/
-data/books/
-data/cache/
-data/exports/
-data/debug/
+data/
 .refs/
 .downloads.log
 .rustup-install.log
-crates/ui/dist/
-crates/ui/target/
-docs/reviews/
 .DS_Store
