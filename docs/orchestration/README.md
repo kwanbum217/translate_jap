@@ -39,3 +39,4 @@
 
 - 2026-12-17: **개발 방식 TDD 전환** — `docs/guides/TDD.md`, `docs/qa/TEST_MATRIX.md` 추가, CONTRACT 0장(5~7항) 및 빌더 명세 01~05 에 TDD 필수 규칙 부록, 리뷰어 명세 06/07 작성. 실행 중인 빌더 5명에게 `orca orchestration send` 로 TDD 지시 전송 완료(messageId: llm msg_7c0e2f1990ee, ml msg_c368c838b3bc, render msg_3e66c0421c3d, server msg_90efd090b64a, ui msg_64d749e7bd6e).
 - 2026-12-17: Ollama qwen4 설정 실호출 검증 완료(정상 응답). `OLLAMA_HOST=0.0.0.0` 환경변수 대응하도록 core `normalize_ollama_url` 보강 + 테스트 1개 추가, bench 스크립트 동일 처리.
+- 2026-12-17: **Builder-Render 1차 완료 보고 수신** (MiMo, `ctx_20727e2b84db`): `crates/render` 구현 + 테스트 2 unit + 11 integration(임시 워크스페이스) + `examples/render_sample.rs` (`data/debug/render-sample.png`, non-white 21520 px). 단, 실제 워크스페이스 머지 후 `tests/render_tests.rs` 에 동일 테스트 5개 중복(E0428) 확인 → 후속 수정 지시(`ctx_06fe9ab9f1f5`, follow_up).
