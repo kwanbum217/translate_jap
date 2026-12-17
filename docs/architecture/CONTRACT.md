@@ -388,6 +388,9 @@ translate-jap models [--json]      # 모델 경로/누락 여부/크기 출력
 
 ## 7. `crates/ui` (Builder-UI) — Leptos 0.8.23 CSR + Trunk 0.22.2
 
+> **디자인 룰 필수 준수**: [`../design/DESIGN_SYSTEM.md`](../design/DESIGN_SYSTEM.md) (Apple Inspired: Action Blue `#0066cc` 단일 액센트, 표면 교대, 그림자는 이미지에만, no gradients, 17px 본문, pill CTA, active scale(0.95)). `style.css` 는 반드시 DESIGN_SYSTEM 8장의 CSS 토큰 스타터로 시작하고 컴포넌트/화면별 매핑을 따른다. UI 리뷰어는 DESIGN_SYSTEM 7장 Do/Don't 체크리스트로 검증한다.
+> `render::document_to_html` 내보내기 문서도 같은 토큰/타이포그래피를 간단히 적용한다(white/parchment 캔버스, 17px 본문, Action Blue 링크, utility card 18px radius + hairline, 그림자/그라디언트 없음).
+
 - 별도 워크스페이스 크레이트(루트 `exclude = ["crates/ui"]`). `Cargo.toml`: `leptos = { version = "0.8.23", features = ["csr"] }`, `leptos_router = "0.8"`, `gloo-net = "0.6"` (`http`, `json`), `wasm-bindgen`, `js-sys`, `web-sys` (필요 features), `serde`, `serde_json`, `console_error_panic_hook`. `[lib] crate-type=["cdylib","rlib"]`. `Trunk.toml` 으로 `dist = "dist"`(또는 루트 `target/site`), `index.html`.
 - 빌드: `trunk build --release` (cwd `crates/ui`) → `crates/ui/dist/index.html`, `.js`, `.wasm` 생성. 서버는 `--ui-dir crates/ui/dist` 또는 기본 `target/site`(없으면 `crates/ui/dist` fallback)을 서빙. **빌드 결과를 `target/site` 로도 복사**하거나 `Trunk.toml` 에서 `dist = "../../target/site"` 로 설정(권장: `dist = "../../target/site"`). `.gitignore` 에 `target/` 이미 포함.
 - 화면(PLAN 7.1): 

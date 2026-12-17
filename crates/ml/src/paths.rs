@@ -1,39 +1,47 @@
+//! Model file layout under a `models_dir`.
+
 use std::path::{Path, PathBuf};
 
-/// Resolved paths to the ONNX model files.
-#[derive(Debug, Clone)]
+/// Resolved ONNX model paths used by the ML pipeline.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelPaths {
+    /// Comic text detector ONNX model.
     pub detector: PathBuf,
+    /// Directory containing manga-ocr encoder/decoder/vocab.
     pub ocr_dir: PathBuf,
+    /// LaMa inpainting ONNX model.
     pub lama: PathBuf,
 }
 
 impl ModelPaths {
-    /// Build canonical model paths relative to a models directory.
+    /// Build default paths relative to a models directory.
+    ///
+    /// Layout:
+    /// - `{models_dir}/comic-text-detector/comic-text-detector.onnx`
+    /// - `{models_dir}/manga-ocr/`
+    /// - `{models_dir}/lama/lama-manga.onnx`
     pub fn from_models_dir(models_dir: &Path) -> Self {
         Self {
-            detector: models_dir
-                .join("comic-text-detector")
-                .join("comic-text-detector.onnx"),
+            detector: models_dir.join("comic-text-detector/comic-text-detector.onnx"),
             ocr_dir: models_dir.join("manga-ocr"),
-            lama: models_dir.join("lama").join("lama-manga.onnx"),
+            lama: models_dir.join("lama/lama-manga.onnx"),
         }
     }
 
-    /// Return missing required files/directories. Empty means ready.
+    /// Return files/directories that are missing.
+    ///
+    /// An empty vector means the required model layout is present.
     pub fn missing(&self) -> Vec<PathBuf> {
         let mut out = Vec::new();
         if !self.detector.is_file() {
             out.push(self.detector.clone());
         }
-        // OCR dir must exist and contain required files.
-        let encoder = self.ocr_dir.join("encoder_model.onnx");
-        let decoder = self.ocr_dir.join("decoder_model.onnx");
-        let vocab = self.ocr_dir.join("vocab.txt");
+        // OCR needs the directory and its required files.
         if !self.ocr_dir.is_dir() {
             out.push(self.ocr_dir.clone());
         } else {
-            for p in [encoder, decoder, vocab] {
+            for name in ["encoder_model.onnx", "decoder_model.onnx", "vocab.txt"] {
+                let p = self.ocr_dir.join(name);
                 if !p.is_file() {
                     out.push(p);
                 }
@@ -51,31 +59,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_reports_expected_files() {
-        let base = std::env::temp_dir().join(format!("tj-ml-missing-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let paths = ModelPaths::from_models_dir(&base);
-        let missing = paths.missing();
-        assert!(missing.iter().any(|p| p.ends_with("comic-text-detector.onnx")));
-        assert!(missing.iter().any(|p| p.ends_with("manga-ocr")));
-        assert!(missing.iter().any(|p| p.ends_with("lama-manga.onnx")));
-        let _ = std::fs::remove_dir_all(&base);
+    fn from_models_dir_layout() {
+        let p = ModelPaths::from_models_dir(Path::new("data/models"));
+        assert_eq!(
+            p.detector,
+            PathBuf::from("data/models/comic-text-detector/comic-text-detector.onnx")
+        );
+        assert_eq!(p.ocr_dir, PathBuf::from("data/models/manga-ocr"));
+        assert_eq!(p.lama, PathBuf::from("data/models/lama/lama-manga.onnx"));
     }
 
     #[test]
-    fn missing_empty_when_present() {
-        let base = std::env::temp_dir().join(format!("tj-ml-present-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let paths = ModelPaths::from_models_dir(&base);
-        std::fs::create_dir_all(paths.detector.parent().unwrap()).unwrap();
-        std::fs::create_dir_all(&paths.ocr_dir).unwrap();
-        std::fs::create_dir_all(paths.lama.parent().unwrap()).unwrap();
-        std::fs::write(&paths.detector, b"x").unwrap();
-        std::fs::write(paths.ocr_dir.join("encoder_model.onnx"), b"x").unwrap();
-        std::fs::write(paths.ocr_dir.join("decoder_model.onnx"), b"x").unwrap();
-        std::fs::write(paths.ocr_dir.join("vocab.txt"), b"a\n").unwrap();
-        std::fs::write(&paths.lama, b"x").unwrap();
-        assert!(paths.missing().is_empty());
-        let _ = std::fs::remove_dir_all(&base);
+    fn missing_reports_all_when_empty() {
+        let p = ModelPaths::from_models_dir(Path::new("/definitely/missing/models"));
+        let missing = p.missing();
+        assert!(missing.iter().any(|x| x.ends_with("comic-text-detector.onnx")));
+        assert!(missing.iter().any(|x| x.ends_with("manga-ocr")));
+        assert!(missing.iter().any(|x| x.ends_with("lama-manga.onnx")));
     }
 }

@@ -1,6 +1,8 @@
+//! Error types for the ML inference crate.
+
 use std::path::PathBuf;
 
-/// Errors produced by the ML crate.
+/// Errors produced by model loading or inference.
 #[derive(Debug, thiserror::Error)]
 pub enum MlError {
     #[error("io error at {path}: {source}")]
@@ -10,20 +12,20 @@ pub enum MlError {
         source: std::io::Error,
     },
 
-    #[error("image error: {0}")]
-    Image(#[from] image::ImageError),
-
-    #[error("onnx runtime error: {0}")]
-    Ort(#[from] ort::Error),
-
-    #[error("ndarray shape error: {0}")]
-    Shape(#[from] ndarray::ShapeError),
+    #[error("model file not found: {0}")]
+    MissingModel(PathBuf),
 
     #[error("invalid model: {0}")]
     InvalidModel(String),
 
-    #[error("missing model files: {0}")]
-    MissingModels(String),
+    #[error("onnx runtime error: {0}")]
+    Ort(#[from] ort::Error),
+
+    #[error("tensor shape error: {0}")]
+    Shape(#[from] ndarray::ShapeError),
+
+    #[error("image error: {0}")]
+    Image(String),
 
     #[error("inference error: {0}")]
     Inference(String),

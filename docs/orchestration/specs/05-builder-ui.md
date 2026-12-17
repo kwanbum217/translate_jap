@@ -4,9 +4,10 @@ You are **Builder-UI** in an Orca orchestration. Workspace (shared with other wo
 `/Users/kwanbum/Documents/korea_IT/langchain_ai_vision/translate_jap`
 
 ## Read first
-1. `docs/architecture/CONTRACT.md` — sections **0, 1, 6.5 (REST/SSE API), 7 (your UI spec)**.
-2. `docs/planning/PLAN.md` — section 7 (프론트엔드 설계).
-3. `crates/core/src/types.rs` — JSON shapes you must mirror (`Book`, `Page`, `Region`, `PageDetail`, `GlossaryEntry`, `Job`, `JobEvent` with `type` tag strings).
+1. `docs/design/DESIGN_SYSTEM.md` — **필수 디자인 룰 (Apple Inspired)**. CSS 토큰 스타터(8장)로 `style.css` 시작, 컴포넌트 규칙(5장)·화면별 매핑(6장)·Do/Don't 체크리스트(7장)를 그대로 준수한다. 디자인 리뷰어가 이 체크리스트로 검증한다.
+2. `docs/architecture/CONTRACT.md` — sections **0, 1, 6.5 (REST/SSE API), 7 (your UI spec)**.
+3. `docs/planning/PLAN.md` — section 7 (프론트엔드 설계).
+4. `crates/core/src/types.rs` — JSON shapes you must mirror (`Book`, `Page`, `Region`, `PageDetail`, `GlossaryEntry`, `Job`, `JobEvent` with `type` tag strings).
 
 Environment: Rust 1.100.1 (`source "$HOME/.cargo/env"`), wasm target `wasm32-unknown-unknown` installed, `trunk 0.22.2` at `~/.cargo/bin/trunk` (in PATH after sourcing cargo env). No UI files exist yet — you create `crates/ui/**` from scratch. `crates/ui` is excluded from the root workspace; it has its own `Cargo.toml` (not `[workspace] members`).
 

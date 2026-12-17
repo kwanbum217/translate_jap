@@ -7,6 +7,7 @@
 |---|---|---|
 | [`planning/`](planning/) | 기획·로드맵·실측 자료 | [`PLAN.md`](planning/PLAN.md) — 원본 구현 계획(조사·실측 기반) |
 | [`architecture/`](architecture/) | 아키텍처 결정, 크레이트 계약, 데이터 모델 | [`CONTRACT.md`](architecture/CONTRACT.md) — 크레이트별 공개 API/소유권/규칙 |
+| [`design/`](design/) | UI 디자인 시스템·비주얼 가이드 | [`DESIGN_SYSTEM.md`](design/DESIGN_SYSTEM.md) — Apple Inspired 디자인 룰(토큰/컴포넌트/체크리스트) |
 | [`reference/`](reference/) | 외부 모델·API 레퍼런스 | [`MODELS.md`](reference/MODELS.md) — ONNX 모델 URL/입출력/전처리 |
 | [`guides/`](guides/) | 설치·빌드·사용·개발 가이드 | `DEVELOPMENT.md`, `USAGE.md` (구현 완료 후 작성) |
 | [`orchestration/`](orchestration/) | Orca 오케스트레이션 운영 기록 | [`README.md`](orchestration/README.md) — 워커 로스터/진행 로그, `specs/` 워커 작업 명세, `receipts/` 시작 영수증 |

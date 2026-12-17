@@ -30,5 +30,7 @@
   - Builder-ML (Muse Ember): `receipts/02-builder-ml-r2.json`
   - Builder-Render (MiMo): `receipts/03-builder-render.json`
   - Builder-Server (Muse Ember): `receipts/04-builder-server-r2.json`
-  - Builder-UI (Muse Ember): 시작 예정
+  - Builder-UI (Muse Ember): `receipts/05-builder-ui.json` (dispatch `ctx_f8068022e46d`)
   - 1차 deepseek 시작 영수증(`01/02/04-*-...` r1)은 stopped 처리되어 기록용으로만 보존.
+- 2026-12-17: Apple Inspired 디자인 룰을 `docs/design/DESIGN_SYSTEM.md` 로 정리하고 UI 계약/명세(05)에 반영. Builder-UI 시작.
+  - dispatch 상태(실행 중): LLM `ctx_3b6b4b97e943`, ML `ctx_d51c3e9ab7fc`, Render `ctx_20727e2b84db`, Server `ctx_4dffd97f877b`, UI `ctx_f8068022e46d`
