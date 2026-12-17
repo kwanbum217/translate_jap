@@ -1,7 +1,7 @@
 use std::fs;
 
 use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap};
-use image::{imageops::FilterType, GenericImageView, Rgb, RgbImage};
+use image::{imageops::FilterType, Rgb, RgbImage};
 
 use crate::error::{RenderError, Result};
 use crate::types::{RenderOptions, RenderRegion};
@@ -445,10 +445,11 @@ pub fn encode_webp(image: &RgbImage) -> Result<Vec<u8>> {
 
 /// Encode an image as PNG bytes.
 pub fn encode_png(image: &RgbImage) -> Result<Vec<u8>> {
+    use image::ImageEncoder;
     use std::io::Cursor;
     let mut buf = Cursor::new(Vec::new());
     let encoder = image::codecs::png::PngEncoder::new(&mut buf);
-    encoder.encode(
+    encoder.write_image(
         image.as_raw(),
         image.width(),
         image.height(),
