@@ -46,7 +46,29 @@ struct TranslationResponse {
 /// Parse and validate a model response against the expected region ids.
 ///
 /// On success returns translations sorted in `expected_ids` order.
+/// Length rule uses the contract floor (`> 80 chars`) when JP length is unknown.
+/// For JP-aware length checks use [`validate_response_for_input`].
 pub fn validate_response(content: &str, expected_ids: &[i64]) -> Result<Vec<Translation>, Vec<ValidationIssue>> {
+    let empty: std::collections::BTreeMap<i64, String> = std::collections::BTreeMap::new();
+    validate_response_inner(content, expected_ids, &empty, false)
+}
+
+/// Parse and validate a model response using per-region JP text for length checks.
+pub fn validate_response_for_input(content: &str, input: &crate::PageInput) -> Result<Vec<Translation>, Vec<ValidationIssue>> {
+    let mut jp_by_id: std::collections::BTreeMap<i64, String> = std::collections::BTreeMap::new();
+    for r in &input.regions {
+        jp_by_id.insert(r.id, r.jp.clone());
+    }
+    let expected: Vec<i64> = input.regions.iter().map(|r| r.id).collect();
+    validate_response_inner(content, &expected, &jp_by_id, true)
+}
+
+fn validate_response_inner(
+    content: &str,
+    expected_ids: &[i64],
+    jp_by_id: &std::collections::BTreeMap<i64, String>,
+    jp_aware: bool,
+) -> Result<Vec<Translation>, Vec<ValidationIssue>> {
     let json_str = extract_json(content).ok_or_else(|| {
         vec![ValidationIssue::InvalidJson(
             "response is not JSON (explanation or non-fenced text present)".to_string(),
@@ -58,16 +80,15 @@ pub fn validate_response(content: &str, expected_ids: &[i64]) -> Result<Vec<Tran
     })?;
 
     let mut issues: Vec<ValidationIssue> = Vec::new();
-    let mut seen: std::collections::BTreeMap<i64, usize> = std::collections::BTreeMap::new();
+    let mut seen: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
     let mut by_id: std::collections::BTreeMap<i64, String> = std::collections::BTreeMap::new();
 
     for item in &parsed.translations {
-        if seen.contains_key(&item.id) {
+        if seen.contains(&item.id) {
             issues.push(ValidationIssue::DuplicateId(item.id));
-            // keep first occurrence for further checks? keep last? doesn't matter much; keep first
             continue;
         }
-        seen.insert(item.id, 1);
+        seen.insert(item.id);
         by_id.insert(item.id, item.ko.clone());
     }
 
@@ -83,7 +104,6 @@ pub fn validate_response(content: &str, expected_ids: &[i64]) -> Result<Vec<Tran
         }
     }
 
-    // content checks for ids that exist (including duplicates were reported but we check the kept one)
     for id in expected_ids {
         if let Some(ko_raw) = by_id.get(id) {
             let ko = ko_raw.trim().to_string();
@@ -92,48 +112,26 @@ pub fn validate_response(content: &str, expected_ids: &[i64]) -> Result<Vec<Tran
                 continue;
             }
             if has_japanese_kana(&ko) {
-                issues.push(ValidationIssue::JapaneseRemains {
-                    id: *id,
-                    text: ko.clone(),
-                });
+                issues.push(ValidationIssue::JapaneseRemains { id: *id, text: ko.clone() });
             }
             if has_chinese_mix(&ko) {
-                issues.push(ValidationIssue::ChineseMix {
-                    id: *id,
-                    text: ko.clone(),
-                });
+                issues.push(ValidationIssue::ChineseMix { id: *id, text: ko.clone() });
             }
-            let char_len = ko.chars().count();
-            // TooLong check needs jp length; we don't have jp here. The contract states
-            // "길이: ko.chars().count() > max(80, jp_chars * 6) 이면 TooLong".
-            // validate_response takes (content, expected_ids) only, so we can't know jp length.
-            // We enforce the absolute floor of 80 here is not enough; but contract gives this signature.
-            // To follow contract faithfully we check using a generous rule: > 80 is the minimum threshold
-            // when jp is unknown? That would be wrong. Instead we store/use a separate function.
-            // But contract signature is fixed. We'll check the absolute minimum: if it's absurdly long (>500) flag.
-            // However better to follow spirit: TooLong needs jp context. We'll handle by checking in translate_page
-            // via a richer internal validator. But the public validate_response must exist per contract.
-            // We'll use a conservative check: len > 500 chars is definitely too long for manga bubbles.
-            // AND we also expose the jp-aware check via the same function by embedding? No.
-            // We'll interpret conservatively: use max(80, 0*6)=80 as unreachable; actually contract says jp_chars*6.
-            // We'll make validate_response accept the rule by checking > 80 as a base and also provide
-            // validate_response_with_jp internally. But public signature is fixed.
-            // To be safe and useful: flag when > 80 chars (minimum per contract formula when jp is tiny) AND
-            // also callers that know jp should use the internal helper. We'll implement as:
-            // public validate_response uses 80 as absolute min but cannot apply jp*6 without jp.
-            // This is a small signature limitation; we document and also enforce properly in translate_page.
-            let _ = char_len;
+            let jp_for_limit = if jp_aware {
+                jp_by_id.get(id).map(String::as_str).unwrap_or(" ")
+            } else {
+                " " // 1 char => floor limit 80
+            };
+            if let Some(issue) = validate_length(*id, &ko, jp_for_limit) {
+                issues.push(issue);
+            }
             if is_refusal_or_explanation(&ko) {
-                issues.push(ValidationIssue::RefusalOrExplanation {
-                    id: *id,
-                    text: ko.clone(),
-                });
+                issues.push(ValidationIssue::RefusalOrExplanation { id: *id, text: ko.clone() });
             }
         }
     }
 
     if !issues.is_empty() {
-        // Deduplicate issues while preserving order
         let mut uniq: Vec<ValidationIssue> = Vec::new();
         for issue in issues {
             if !uniq.contains(&issue) {
@@ -143,14 +141,10 @@ pub fn validate_response(content: &str, expected_ids: &[i64]) -> Result<Vec<Tran
         return Err(uniq);
     }
 
-    // Return in expected_ids order, trimmed
     let mut out: Vec<Translation> = Vec::with_capacity(expected_ids.len());
     for id in expected_ids {
         if let Some(ko_raw) = by_id.get(id) {
-            out.push(Translation {
-                id: *id,
-                ko: ko_raw.trim().to_string(),
-            });
+            out.push(Translation { id: *id, ko: ko_raw.trim().to_string() });
         }
     }
     Ok(out)
