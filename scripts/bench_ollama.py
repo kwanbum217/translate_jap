@@ -12,7 +12,26 @@ import sys
 import time
 import urllib.request
 
-BASE = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+def _normalize_ollama_url(raw: str) -> str:
+    """OLLAMA_HOST 는 서버 바인드 주소(예: 0.0.0.0)일 수 있으므로 클라이언트 URL 로 정규화한다."""
+    raw = raw.strip().rstrip("/")
+    scheme = "http://"
+    if raw.startswith("https://"):
+        scheme, raw = "https://", raw[len("https://"):]
+    elif raw.startswith("http://"):
+        raw = raw[len("http://"):]
+    if ":" in raw and not raw.endswith("]") and raw.rsplit(":", 1)[1].isdigit():
+        host, port = raw.rsplit(":", 1)
+    else:
+        host, port = raw, "11434"
+    if host in ("0.0.0.0", "::", "[::]"):
+        host = "127.0.0.1"
+    return f"{scheme}{host}:{port}"
+
+
+BASE = _normalize_ollama_url(
+    os.environ.get("OLLAMA_BASE_URL") or os.environ.get("OLLAMA_HOST") or "http://localhost:11434"
+)
 MODEL = os.environ.get(
     "OLLAMA_MODEL",
     "richardyoung/qwen4-35b-a3b-rebel-think-uncensored:IQ3_XXS",

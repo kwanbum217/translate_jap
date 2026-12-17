@@ -9,6 +9,8 @@
 | [`architecture/`](architecture/) | 아키텍처 결정, 크레이트 계약, 데이터 모델 | [`CONTRACT.md`](architecture/CONTRACT.md) — 크레이트별 공개 API/소유권/규칙 |
 | [`design/`](design/) | UI 디자인 시스템·비주얼 가이드 | [`DESIGN_SYSTEM.md`](design/DESIGN_SYSTEM.md) — Apple Inspired 디자인 룰(토큰/컴포넌트/체크리스트) |
 | [`reference/`](reference/) | 외부 모델·API 레퍼런스 | [`MODELS.md`](reference/MODELS.md) — ONNX 모델 URL/입출력/전처리 |
+| [`guides/TDD.md`](guides/TDD.md) | **TDD(테스트 우선) 개발 규칙** — Red→Green→Refactor, 테스트 계층, 완료 기준, 리뷰어 체크리스트 |
+| [`qa/TEST_MATRIX.md`](qa/TEST_MATRIX.md) | 요구사항 → 테스트 추적 매트릭스 (빌더 보고 시 갱신) |
 | [`guides/`](guides/) | 설치·빌드·사용·개발 가이드 | `DEVELOPMENT.md`, `USAGE.md` (구현 완료 후 작성) |
 | [`orchestration/`](orchestration/) | Orca 오케스트레이션 운영 기록 | [`README.md`](orchestration/README.md) — 워커 로스터/진행 로그, `specs/` 워커 작업 명세, `receipts/` 시작 영수증 |
 | [`reviews/`](reviews/) | 코드 리뷰·검증 리포트 | 리뷰어 산출물 (`review-*.md`) |

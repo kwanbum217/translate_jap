@@ -67,3 +67,12 @@
 ## 6. 테스트 데이터
 
 - `~/Downloads/山姫の実 好美 第3話/01.webp` ~ `36.webp` (1969×2880, 총 36페이지). E2E/벤치마크에 사용. git에는 커밋하지 않음.
+
+## 8. Ollama 설정 확인 결과 (2026-12-17)
+
+- 모델 설치 확인: `ollama list` → `richardyoung/qwen4-35b-a3b-rebel-think-uncensored:IQ3_XXS` (27 GB, `qwen4exp`, IQ3_XXS). `/api/ps` 에서 로드 상태(VRAM 14.1 GB, `context_length: 8192`) 확인.
+- 코드 기본값: `crates/core` `DEFAULT_OLLAMA_MODEL` = 위 모델, `DEFAULT_OLLAMA_HOST` = `http://localhost:11434`, `DEFAULT_NUM_CTX` = `8192`. `OLLAMA_MODEL` / `OLLAMA_BASE_URL` / `OLLAMA_HOST` 로 덮어쓰기 가능.
+- 실호출 검증(2026-12-17): `POST /api/chat` (`think:false`, `keep_alive:-1`, `num_ctx:8192`, `temperature:0.2`) 로 「おい、起きろ。」 → `야, 일어나.` (eval 5 tokens, eval 105ms, thinking 비어 있음). 첫 요청은 모델 로드로 약 1분 50초 소요됨 → 서버 시작 시 `warmup()` 필수.
+- 주의: 셸 환경에 `OLLAMA_HOST=0.0.0.0` (서버 바인드용, 포트 없음)이 설정되어 있을 수 있음. `normalize_ollama_url` 이
+  ① 스킴 없으면 `http://` 추가, ② 포트 없으면 `:11434` 추가, ③ `0.0.0.0`/`::` → `127.0.0.1` 로 변환하며,
+  `OLLAMA_BASE_URL` 이 있으면 `OLLAMA_HOST` 보다 우선한다. `scripts/bench_ollama.py` 도 동일하게 정규화한다.

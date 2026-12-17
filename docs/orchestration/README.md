@@ -18,6 +18,8 @@
 
 - 코디네이터: Phase 0 셋업(Rust/trunk/모델/폰트/문서/`crates/core`/계약), 통합 수정, 커밋·GitHub 푸시, 최종 보고.
 - 모든 빌더는 같은 워크스페이스를 공유하되 **자기 크레이트만 수정**한다(소유권은 `docs/architecture/CONTRACT.md` 0장).
+- **개발 방식: TDD 필수** — [`../guides/TDD.md`](../guides/TDD.md). 각 빌더는 실패 테스트 먼저 → 구현 → 통과 확인, 완료 보고에 테스트 매트릭스 + Red→Green 증거를 포함한다. 리뷰어는 TDD 체크리스트로 검증한다.
+- 진행 중인 빌더들에게도 TDD 규칙을 `orca orchestration send` 로 전달했다(2026-12-17).
 
 ## 진행 로그
 
@@ -34,3 +36,6 @@
   - 1차 deepseek 시작 영수증(`01/02/04-*-...` r1)은 stopped 처리되어 기록용으로만 보존.
 - 2026-12-17: Apple Inspired 디자인 룰을 `docs/design/DESIGN_SYSTEM.md` 로 정리하고 UI 계약/명세(05)에 반영. Builder-UI 시작.
   - dispatch 상태(실행 중): LLM `ctx_3b6b4b97e943`, ML `ctx_d51c3e9ab7fc`, Render `ctx_20727e2b84db`, Server `ctx_4dffd97f877b`, UI `ctx_f8068022e46d`
+
+- 2026-12-17: **개발 방식 TDD 전환** — `docs/guides/TDD.md`, `docs/qa/TEST_MATRIX.md` 추가, CONTRACT 0장(5~7항) 및 빌더 명세 01~05 에 TDD 필수 규칙 부록, 리뷰어 명세 06/07 작성. 실행 중인 빌더 5명에게 `orca orchestration send` 로 TDD 지시 전송 완료(messageId: llm msg_7c0e2f1990ee, ml msg_c368c838b3bc, render msg_3e66c0421c3d, server msg_90efd090b64a, ui msg_64d749e7bd6e).
+- 2026-12-17: Ollama qwen4 설정 실호출 검증 완료(정상 응답). `OLLAMA_HOST=0.0.0.0` 환경변수 대응하도록 core `normalize_ollama_url` 보강 + 테스트 1개 추가, bench 스크립트 동일 처리.
