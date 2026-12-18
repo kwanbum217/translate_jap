@@ -91,3 +91,8 @@
   - Red: release `coreml_repro`에서 세 모델 적재 후 OCR recognize가 CoreML EP 오류(`Unable to compute the prediction ... error code: -1`)로 실패. Green: 같은 예제 `detect ok: 2 regions`, `ocr first region: "それは"`, CLI 1페이지 `1 done, 0 failed, EXIT=0`, CoreML 로그 0건.
   - 코디네이터 독립 검증: `cargo test -p translate-jap-ml` 44 passed / 0 failed / 0 ignored, `./target/release/examples/coreml_repro` Green 확인. `docs/orchestration/METRICS.md` 행 기록 완료(first-pass N, rework 1).
   - 후속: `docs/orchestration/specs/33-reviewer-ml-coreml-fix.md`를 `worker_start.py` 래퍼(정책 검증 통과)로 시작 — Reviewer-CodeML `ctx_29f662abdc80`(nemotron-3.5-super-vl:free), 코드/TDD 리뷰 + 깨끗한 CLI 1~3페이지 E2E. 완료 후 사용자 승인(`Human-Approved:`) 전까지 `crates/ml` 커밋 보류.
+- 2026-12-18: **Reviewer-CodeML 리뷰·E2E 완료** (`ctx_29f662abdc80`, nemotron-3.5-super-vl:free, `docs/reviews/ml-coreml-fix-review.md`, `docs/qa/ml-coreml-fix-e2e.md`, 스냅샷 HEAD `eb438b4`):
+  - 판정: **승인 가능(주의)** — P0/P1 0건, P2 2건(`ocr.rs` 비테스트 `expect()` 2곳, `lib.rs` 테스트 env 복원 누락), P3 1건(`ocr.rs` assertion 없는 테스트).
+  - E2E: CLI 페이지 1~3 `3 done / 0 failed`, CoreML 오류 0건, 페이지 3 실제 LLM 13.1s·inpaint 38.2s 성공; `--force` 페이지 1 실제 LLM 734ms `cache_hit=false` EXIT=0; 서버 8799 `/api/health` ok; 산출물 모두 존재. (`TRANSLATE_JAP_ML_EP=coreml` opt-in은 여전히 CoreML EP 오류 재현 — 기본 CPU 고정으로 회피.)
+  - 코디네이터 독립 검증: `cargo test --workspace` 176 passed / 0 failed / 1 ignored.
+  - 사용자 승인 선택: **P2/P3 먼저 수정 후 커밋**. `docs/orchestration/specs/34-builder-ml-review-cleanup.md`를 `worker_start.py`로 시작 — Builder-ML 후속 `ctx_dc8d1ff895f2`(flint-v1.1:free, `term_7cf37ffd-cfb5-49ff-b272-8091eaa4d1ea`).

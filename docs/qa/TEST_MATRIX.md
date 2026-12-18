@@ -101,10 +101,11 @@ TDD 원칙(`docs/guides/TDD.md`)에 따라 **CONTRACT/PLAN 요구사항별 테�
 
 | 시나리오 | 실행 | 상태 |
 |---|---|---|
-| ML probe (01.webp: detect/OCR/LaMa) | `cargo run -p translate-jap-ml --release --example probe` | ⬜ |
+| ML probe (01.webp: detect/OCR/LaMa) / CoreML repro | `cargo run -p translate-jap-ml --release --example probe`, `./target/release/examples/coreml_repro` | ✅ `detect 2 regions`, OCR `"それは"` (2026-12-18) |
 | Render sample | `cargo run -p translate-jap-render --example render_sample` | ✅ `docs/qa/render-sample.png` |
 | Ollama 라이브 번역 테스트 | `cargo test -p translate-jap-llm -- --ignored --nocapture` | ⬜ |
-| CLI health/models | `translate-jap health`, `translate-jap models` | ⬜ |
-| 샘플 1~3페이지 번역 산출물 | `translate-jap translate ~/Downloads/山姫の実 好美 第3話 --to 3 --out ...` | ⬜ |
+| CLI health/models | `translate-jap health`, `translate-jap models` | ✅ (e2e-pipeline-qa: models/health OK) |
+| 샘플 1~3페이지 번역 산출물 | `translate-jap translate ~/Downloads/山姫の実 好美 第3話 --from 1 --to 3 --out data/outputs/e2e-post-coreml-20261218-140035` (+`--force` 1p) | ✅ 3 done/0 failed, CoreML 오류 0건, 산출물 완비, 실제 LLM 734ms/13111ms (`docs/qa/ml-coreml-fix-e2e.md`) |
+| 서버 API 스모크 | `serve --port 8799 --no-warmup` + `/api/health` | ✅ `status: ok`, models 3종 true, Ollama ok (`docs/qa/ml-coreml-fix-e2e.md`) |
 | 전체 36페이지 배치 + P50/P95 | 배치 스크립트, `docs/qa/` | ⬜ |
 | UI E2E + Apple 디자인 체크리스트 | serve + 브라우저 리뷰, `docs/reviews/` | ⬜ |
