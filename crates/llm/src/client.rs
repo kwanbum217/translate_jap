@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 use translate_jap_core::config::normalize_ollama_url;
 
 use crate::prompt::{
@@ -562,6 +562,7 @@ async fn rescue_remaining(
     num_predict: u32,
 ) -> Result<RescueOutcome, LlmError> {
     let mut calls = 0usize;
+    info!(remaining = ?remaining, "llm rescue start");
     let mut issues: Vec<ValidationIssue> = Vec::new();
     let mut prior: std::collections::BTreeMap<i64, Vec<String>> = rejected.clone();
     let mut last_raw = page_raw.to_string();
@@ -617,13 +618,21 @@ async fn rescue_remaining(
         .copied()
         .filter(|id| !merged.contains_key(id))
         .collect();
+    // 호출당 종료 로그 1줄: 성공/실패 id 수와 실제 호출 수(page 정보는 상위 로그가 담당).
     if still_remaining.is_empty() {
+        info!(calls, recovered = remaining.len(), "llm rescue succeeded");
         return Ok(RescueOutcome::Done(RescueResult {
             raw: last_raw,
             usage: last_usage,
         }));
     }
 
+    warn!(
+        calls,
+        recovered = remaining.len() - still_remaining.len(),
+        failed_ids = ?still_remaining,
+        "llm rescue failed for some ids"
+    );
     let mut final_issues: Vec<ValidationIssue> = Vec::new();
     for id in &still_remaining {
         for issue in issues.iter().filter(|issue| issue_id(issue) == Some(*id)) {

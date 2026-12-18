@@ -362,28 +362,11 @@ fn is_cjk_unified(c: char) -> bool {
     )
 }
 
-fn is_hangul_syllable(c: char) -> bool {
-    matches!(c, '\u{AC00}'..='\u{D7A3}')
-}
-
+/// Contract: any CJK Unified ideograph (one or more) is a `ChineseMix` rejection,
+/// regardless of how much Hangul surrounds it. The former 25% ratio threshold let
+/// hanja words inside long Korean sentences through (review4 residuals).
 fn has_chinese_mix(s: &str) -> bool {
-    let mut hanja = 0usize;
-    let mut hangul = 0usize;
-    for c in s.chars() {
-        if is_hangul_syllable(c) {
-            hangul += 1;
-        } else if is_cjk_unified(c) {
-            hanja += 1;
-        }
-    }
-    if hanja == 0 {
-        return false;
-    }
-    if hangul == 0 {
-        return true;
-    }
-    // Contract: hanja count > 0 and hanja count >= 25% of hangul count.
-    hanja * 100 >= hangul * 25
+    s.chars().any(is_cjk_unified)
 }
 
 fn is_refusal_or_explanation(s: &str) -> bool {
@@ -542,9 +525,31 @@ mod tests {
     }
 
     #[test]
-    fn detect_chinese_mix_below_25_percent_is_not_mix() {
-        // 1 hanja vs 5 hangul = 20% < 25%
-        assert!(!has_chinese_mix("안녕하세요你"));
+    fn detect_chinese_mix_any_hanja_is_mix() {
+        // 계약 강화: 한자 1자 이상이면 한글 비율과 무관하게 ChineseMix.
+        // 기존 25% 임계는 긴 문장 속 한자 단어를 통과시켰다(review4 잔존 사례).
+        assert!(has_chinese_mix("안녕하세요你"));
+        assert!(has_chinese_mix("이렇게 거리 위에 서서 축제의人来人往을 바라보는 것도"));
+    }
+
+    #[test]
+    fn detect_chinese_mix_review4_residual_cases() {
+        // review4 실제 잔존 문자열(검증 통과 → 강화 후 거부되어야 함)
+        assert!(has_chinese_mix(
+            "올해는 아버지인 키토 씨가 일 때문에 못 데려going给出的情况下... 그래서 이번엔 대신 데려줄 수 있을까... 인데..."
+        ));
+        assert!(has_chinese_mix("이렇게 거리 위에 서서 축제의人来人往을 바라보는 것도"));
+        assert!(has_chinese_mix("암퇘지가效했나♪"));
+        assert!(has_chinese_mix("키도 집의 아내, 머리 짧아진 애俩의 엄마...!"));
+        assert!(has_chinese_mix("…想起来하니까 화가 나네…"));
+    }
+
+    #[test]
+    fn detect_chinese_mix_allows_pure_hangul_with_symbols_and_latin() {
+        // 가나 잔존 규칙·기호/숫자/라틴 처리는 유지: 이들은 한자가 아니므로 허용.
+        assert!(!has_chinese_mix("안녕하세요 33번 A1 ♪ ♡ … ・・・ ー"));
+        assert!(!has_chinese_mix("그래 좋아, 가자!!"));
+        assert!(!has_chinese_mix("ー♪"));
     }
 
     #[test]

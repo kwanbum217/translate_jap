@@ -16,7 +16,7 @@ pub use validate::{validate_response, validate_response_for_input, ValidationIss
 use serde::{Deserialize, Serialize};
 
 /// Prompt/schema version used in cache keys.
-pub const PROMPT_VERSION: &str = "v1";
+pub const PROMPT_VERSION: &str = "v2";
 
 /// Chat message sent to Ollama.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,6 +292,28 @@ mod contract_tests {
     }
 
     #[test]
+    fn cache_key_ignores_previous_but_prompt_still_carries_it() {
+        let base = sample_input();
+        let mut with_ctx = base.clone();
+        with_ctx.previous = vec!["이전 대사A".into(), "이전 대사B".into()];
+        let mut other_ctx = base.clone();
+        other_ctx.previous = vec!["전혀 다른 문맥".into()];
+        // 같은 입력이면 직전 문맥이 달라도 캐시 키는 같아야 한다.
+        assert_eq!(cache_key("model-a", &with_ctx), cache_key("model-a", &other_ctx));
+        assert_eq!(cache_key("model-a", &base), cache_key("model-a", &with_ctx));
+        // 프롬프트 품질을 위해 previous 는 사용자 메시지에 그대로 들어간다.
+        let msgs = build_messages(&with_ctx);
+        let user = &msgs[1].content;
+        assert!(user.contains("이전 대사A"), "previous context missing from prompt: {user}");
+        assert!(user.contains("이전 대사B"), "previous context missing from prompt: {user}");
+        // 캐시 키 민감도(모델/영역/용어집)는 그대로 유지된다.
+        assert_ne!(cache_key("model-a", &with_ctx), cache_key("model-b", &with_ctx));
+        let mut jp_changed = with_ctx.clone();
+        jp_changed.regions[0].jp = "走れ！".into();
+        assert_ne!(cache_key("model-a", &with_ctx), cache_key("model-a", &jp_changed));
+    }
+
+    #[test]
     fn cache_key_stable_and_sensitive() {
         let input = sample_input();
         let k1 = cache_key("model-a", &input);
@@ -305,9 +327,13 @@ mod contract_tests {
         let mut changed = input.clone();
         changed.regions[0].class = "narration".into();
         assert_ne!(k1, cache_key("model-a", &changed));
+        // previous 문맥은 캐시 키에서 제외된다(웜 재실행 안정화).
         let mut changed = input.clone();
         changed.previous.push("추가".into());
-        assert_ne!(k1, cache_key("model-a", &changed));
+        assert_eq!(k1, cache_key("model-a", &changed));
+        let mut changed = input.clone();
+        changed.previous.clear();
+        assert_eq!(k1, cache_key("model-a", &changed));
         let mut changed = input.clone();
         changed.regions[0].jp = "山姫が逃げろ！".into();
         let k_match = cache_key("model-a", &changed);

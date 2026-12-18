@@ -289,7 +289,9 @@ fn match_glossary_fallback(glossary: &[GlossaryItem], texts: &[String]) -> Vec<G
 /// Deterministic translation cache key.
 ///
 /// Includes model, PROMPT_VERSION, system prompt hash, matched glossary,
-/// previous context, and regions (id/jp/class). Independent of HashMap iteration order.
+/// and regions (id/jp/class). The previous-page context is deliberately excluded
+/// (it is in the prompt but not the key) so warm re-runs hit the cache.
+/// Independent of HashMap iteration order.
 pub fn cache_key(model: &str, input: &PageInput) -> String {
     let matched = match_glossary(&input.glossary, &input_texts(input));
 
@@ -301,9 +303,10 @@ pub fn cache_key(model: &str, input: &PageInput) -> String {
         .join("\n");
     let glossary_hash = translate_jap_core::sha256_hex_str(&glossary_material);
 
-    // context hash: previous lines joined deterministically
-    let context_material = input.previous.join("\n");
-    let context_hash = translate_jap_core::sha256_hex_str(&context_material);
+    // context hash: 직전 페이지 문맥(input.previous)은 캐시 키에서 제외한다.
+    // 문맥은 실행 순서·window 타이밍에 따라 달라져 웜 재실행 키가 흔들렸다(review4 4.3).
+    // 프롬프트에는 계속 포함되며(build_messages), 키 재료만 고정 상수(빈 문자열)로 둔다.
+    let context_hash = translate_jap_core::sha256_hex_str("");
 
     // jp_joined: stable per-region encoding including id and class
     let jp_joined = input
