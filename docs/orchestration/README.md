@@ -4,6 +4,13 @@
 `--environment local --worktree current --agent opencode --model <free model>` 를 사용한다.
 작업 명세는 [`specs/`](specs/) (신규 명세는 [`specs/00-spec-template.md`](specs/00-spec-template.md) 복사 — TDD 필수 블록 포함), 시작 영수증은 [`receipts/`](receipts/) 에 보관한다.
 
+## 워커 모델 배정 우선순위 (현행, 2026-12-18 사용자 지시)
+
+1. **Claude CLI 우선** (Claude 주간 토큰 잔여 1% 소진까지): `orca orchestration worker-start ... --agent claude --model claude-haiku-5-5 --effort medium` → 한도/토큰 소진 임박 시 `--effort low`.
+   - pi CLI/provider 경유 Claude 모델이 아니라 **Claude CLI(`--agent claude`)** 의 모델 ID(`orca agent models --agent claude`의 `claude-haiku-5-5`)를 쓴다.
+2. **Claude 주간 토큰 소진 후**: OpenRouter 무료 모델로 교체 — `--agent pi --model openrouter/recursive/flint-v1.1:free` 또는 `openrouter/nvidia/nemotron-3.5-super-vl:free` 등. 딥시크 무료 모델 금지.
+3. 이미 실행 중인 워커(36~39)는 기존 배정 유지, 신규·재시도·후속 워커부터 위 우선순위를 적용한다.
+
 ## 워커 로스터 (초기 계획)
 
 | 역할 | 담당 범위 | 모델 (opencode CLI free) | 명세 |
@@ -77,6 +84,9 @@
   - [`scripts/orca_metrics.py`](../../scripts/orca_metrics.py): Orca inbox JSON 타임라인/응답 지연/붙여넣기용 지표 행 출력(stdlib only).
   - `AGENTS.md` 9장에 등급·지표·섀도·공용 정책 규칙 추가, `specs/00-spec-template.md`에 `Change tier` + 지표 기록 항목 추가, `docs/README.md` 인덱스 등록.
   - 검토 결론: 지표·등급·공용 정책 파일은 이 규모에서 비용 대비 효과가 큼(단, 지표 기록은 1행으로 제한). 섀도 모드는 eval 세트가 실제 결함 사례로 채워져 있을 때만 이득 — 현재 E1~E7로 시작 가능하나 전면 자동 승인은 아직 이르다. 반복 지시는 이미 AGENTS/TDD_DISPATCH/템플릿/worker-mode 훅으로 이동됨.
+- 2026-12-18: **병목 제거 최적화 웨이브 1 디스패치** (사용자 지시: 품질·속도 병목 제거, 100배 고속화): 37 Builder-Opt-Lama (`ctx_7cb955e56a8d`, flint-v1.1:free, LaMa 마스크 클러스터 타깃 추론), 38 Builder-Opt-LLM (`ctx_f73e30f5a106`, nemotron-3-ultra-550b:free, JSON 복구·가나 오탐 제거·교정 메시지), 39 Builder-Opt-Pipeline (`ctx_d827a19f0837`, flint-v1.1:free, 번역·클린배경 중첩 + 실패 페이지 원본 폴백 + PNG 인코딩 offload). 기존 Reviewer-EngineSpike 36(`ctx_c10514658d92`) 진행 중.
+  - 39 1차(`ctx_f0efde69fd4d`, `opencode/mimo-v2.6-flash-free`)는 OpenCode 무료 한도 429로 즉시 종료 → `worker-stop`으로 터미널/디스패치 회수(`closed_agent_terminal`, PTY kill).
+- 2026-12-18: **워커 모델 배정 우선순위 변경(사용자 지시)**: Claude CLI `claude-haiku-5-5` `--effort medium` → `--effort low` 순으로 잔여 Claude 주간 토큰(1%) 우선 소진, 소진 후 OpenRouter 무료 모델로 교체. `AGENTS.md` 9장·README 상단에 공용 정책으로 기록. 실행 중 워커 36~39는 기존 모델 유지, 신규·재시도·후속 워커부터 적용.
 - 2026-12-18: **최적화 항목 전부 적용 완료(사용자 지시)**:
   - 명세 `28/29/30/31/32`에 `Change tier` 기입(28·29 일상, 30·31 탐색, 32 핵심=사람 승인 필요).
   - `docs/orchestration/shadow-log.md` 신규: S1(리뷰 리포트 스냅샷 일치)을 기존 리뷰 5건에 소급 평가(5/5 미명시, 실제 stale 1건=ml-review TP → 차단 대신 섀도 유지), S2(ML 다중 세션 E2E) TP 1건 관찰 중, S3 관찰 대기. 승격/롤백 로그 포함.
