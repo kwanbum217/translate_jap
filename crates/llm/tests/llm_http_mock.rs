@@ -126,7 +126,7 @@ async fn translate_page_retry_success_uses_corrective_message_and_temperature_0_
         .any(|c| c.contains("이전 응답에 문제가 있습니다")));
     assert!(contents
         .iter()
-        .any(|c| c.contains("missing id: 0")));
+        .any(|c| c.contains("id 0: 번역이 빠졌다")));
     // The first attempt's raw content is echoed as an assistant message.
     assert!(contents
         .iter()

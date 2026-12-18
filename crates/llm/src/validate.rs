@@ -79,11 +79,11 @@ fn validate_response_inner(
 ) -> Result<Vec<Translation>, Vec<ValidationIssue>> {
     let json_str = extract_json(content).ok_or_else(|| {
         vec![ValidationIssue::InvalidJson(
-            "response is not JSON (explanation or non-fenced text present)".to_string(),
+            "response has no JSON object with a translations field".to_string(),
         )]
     })?;
 
-    let parsed: TranslationResponse = serde_json::from_str(json_str)
+    let parsed: TranslationResponse = serde_json::from_str(&json_str)
         .map_err(|e| vec![ValidationIssue::InvalidJson(e.to_string())])?;
 
     let mut issues: Vec<ValidationIssue> = Vec::new();
@@ -181,62 +181,87 @@ pub fn validate_length(id: i64, ko: &str, jp: &str) -> Option<ValidationIssue> {
     }
 }
 
-/// Extract JSON payload from model content.
-/// Accepts surrounding whitespace and an optional ```json ... ``` fence.
-/// Returns None if there is non-whitespace/non-fence explanatory text outside JSON.
-fn extract_json(content: &str) -> Option<&str> {
+/// Extract the JSON payload from model content.
+///
+/// Every `{` in the content is tried as a possible object start, so prose before or
+/// after the JSON, a ```json fence, stray quotes or unmatched braces in the explanation
+/// do not prevent extraction. A candidate is a balanced object (string- and
+/// escape-aware) that parses as JSON and has a top-level `"translations"` key; the
+/// first such object wins. If none exists and the whole content is itself a JSON
+/// object or array, it is returned unchanged so the caller reports the schema error.
+/// Otherwise returns None.
+fn extract_json(content: &str) -> Option<String> {
     let trimmed = content.trim();
     if trimmed.is_empty() {
         return None;
     }
-    // fenced code block
-    if let Some(rest) = trimmed.strip_prefix("```") {
-        // allow ```json or ```JSON or ```
-        let rest = rest.trim_start_matches(|c: char| c != '\n' && c != '\r');
-        let rest = rest
-            .strip_prefix("\r\n")
-            .or_else(|| rest.strip_prefix('\n'))
-            .unwrap_or(rest);
-        // find closing fence
-        if let Some(end) = rest.rfind("```") {
-            let inner = rest[..end].trim();
-            if inner.is_empty() {
-                return None;
+
+    for (start, _) in trimmed.match_indices('{') {
+        let Some(end) = balanced_end(trimmed, start) else {
+            continue;
+        };
+        let candidate = &trimmed[start..end];
+        if let Ok(serde_json::Value::Object(map)) =
+            serde_json::from_str::<serde_json::Value>(candidate)
+        {
+            if map.contains_key("translations") {
+                return Some(candidate.to_string());
             }
-            // ensure nothing meaningful after closing fence
-            let after = rest[end + 3..].trim();
-            if !after.is_empty() {
-                return None;
-            }
-            return Some(inner);
         }
-        return None;
     }
 
-    // no fence: content must start with '{' or '[' and be JSON only
-    let first = trimmed.chars().next()?;
-    if first != '{' && first != '[' {
-        return None;
+    if (trimmed.starts_with('{') || trimmed.starts_with('['))
+        && serde_json::from_str::<serde::de::IgnoredAny>(trimmed).is_ok()
+    {
+        return Some(trimmed.to_string());
     }
-    // find the matching end by scanning for last } or ]
-    let (open, close) = if first == '{' { ('{', '}') } else { ('[', ']') };
-    let _ = open;
-    let last_pos = trimmed.rfind(close)?;
-    let candidate = &trimmed[..=last_pos];
-    let after = trimmed[last_pos + close.len_utf8()..].trim();
-    if !after.is_empty() {
-        return None;
+    None
+}
+
+/// Byte index just past the bracket that closes the one opened at `start`.
+/// `start` must point at a `{`. Tracks `{`/`[` nesting and skips string literals
+/// with backslash escapes. Returns None if the bracket never closes.
+fn balanced_end(s: &str, start: usize) -> Option<usize> {
+    let mut depth: usize = 0;
+    let mut in_string = false;
+    let mut escape = false;
+    for (offset, ch) in s[start..].char_indices() {
+        if in_string {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' | '[' => depth += 1,
+            '}' | ']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(start + offset + ch.len_utf8());
+                }
+            }
+            _ => {}
+        }
     }
-    Some(candidate)
+    None
 }
 
 fn has_japanese_kana(s: &str) -> bool {
     s.chars().any(|c| {
         matches!(c,
-            '\u{3040}'..='\u{309F}' | // Hiragana
-            '\u{30A0}'..='\u{30FF}' | // Katakana
-            '\u{31F0}'..='\u{31FF}' | // Katakana Phonetic Extensions
-            '\u{FF65}'..='\u{FF9F}'   // Halfwidth Katakana
+            // Hiragana: U+3041..=U+3096 (excluding U+3040 unassigned, U+3097..U+309F archaic/iteration marks)
+            '\u{3041}'..='\u{3096}' |
+            // Katakana: U+30A1..=U+30FA (excluding U+30A0, U+30FB middle dot, U+30FC prolonged sound, U+30FD..U+30FF symbols)
+            '\u{30A1}'..='\u{30FA}' |
+            // Katakana Phonetic Extensions: U+31F0..=U+31FF
+            '\u{31F0}'..='\u{31FF}' |
+            // Halfwidth Katakana: U+FF66..=U+FF9D (excluding U+FF61..U+FF65 halfwidth punctuation)
+            '\u{FF66}'..='\u{FF9D}'
         )
     })
 }
@@ -331,14 +356,87 @@ mod tests {
         let c = "```json\n{\"translations\":[{\"id\":0,\"ko\":\"안녕\"}]}\n```";
         assert_eq!(
             extract_json(c),
-            Some("{\"translations\":[{\"id\":0,\"ko\":\"안녕\"}]}")
+            Some("{\"translations\":[{\"id\":0,\"ko\":\"안녕\"}]}".to_string())
         );
     }
 
     #[test]
-    fn reject_prefixed_text() {
-        let c = "Here is the translation:\n{\"translations\":[]}";
+    fn extract_json_with_prefixed_explanation() {
+        // Prefixed explanation should not prevent extraction
+        let c = "다음은 번역입니다:\n{\"translations\":[{\"id\":0,\"ko\":\"안녕\"}]}\n이상입니다.";
+        assert_eq!(
+            extract_json(c),
+            Some("{\"translations\":[{\"id\":0,\"ko\":\"안녕\"}]}".to_string())
+        );
+    }
+
+    #[test]
+    fn extract_json_with_fenced_and_explanation() {
+        // Fenced JSON with explanation before/after
+        let c = "Here is the result:\n```json\n{\"translations\":[{\"id\":0,\"ko\":\"안녕\"}]}\n```\nDone.";
+        assert_eq!(
+            extract_json(c),
+            Some("{\"translations\":[{\"id\":0,\"ko\":\"안녕\"}]}".to_string())
+        );
+    }
+
+    #[test]
+    fn extract_json_with_braces_in_string() {
+        // JSON with braces inside string values
+        let c = r#"{"translations":[{"id":0,"ko":"{not json}"}]}"#;
+        assert_eq!(
+            extract_json(c),
+            Some(r#"{"translations":[{"id":0,"ko":"{not json}"}]}"#.to_string())
+        );
+    }
+
+    #[test]
+    fn extract_json_prefers_translations_object() {
+        // Multiple JSON objects - should pick the one with translations
+        let c = r#"{"other":1}{"translations":[{"id":0,"ko":"안녕"}]}"#;
+        assert_eq!(
+            extract_json(c),
+            Some(r#"{"translations":[{"id":0,"ko":"안녕"}]}"#.to_string())
+        );
+    }
+
+    #[test]
+    fn reject_no_json() {
+        // No JSON at all should return None
+        let c = "This is just text with no JSON.";
         assert!(extract_json(c).is_none());
+    }
+
+    #[test]
+    fn reject_prefixed_text_only_no_json() {
+        // Original test: prefixed text without valid JSON structure
+        let c = "Here is the translation:\n{\"translations\":[]}";
+        // This should now extract the JSON since it's valid
+        assert_eq!(
+            extract_json(c),
+            Some("{\"translations\":[]}".to_string())
+        );
+    }
+
+    #[test]
+    fn detect_kana_excludes_symbols() {
+        // Non-phonetic Japanese symbols should NOT be detected as kana
+        assert!(!has_japanese_kana("오오・・・"));      // U+30FB (・) middle dot
+        assert!(!has_japanese_kana("좋아ー♪"));        // U+30FC (ー) prolonged sound, U+266A (♪)
+        assert!(!has_japanese_kana("야・・・ㅁ・・・도・・・")); // U+30FB middle dots
+        assert!(!has_japanese_kana("···"));            // U+30FB middle dots
+        assert!(!has_japanese_kana("…"));              // U+2026 horizontal ellipsis
+        assert!(!has_japanese_kana("♪"));              // U+266A music note
+        assert!(!has_japanese_kana("♡"));              // U+2661 heart
+        assert!(!has_japanese_kana("゠"));              // U+30A0 double hyphen
+        assert!(!has_japanese_kana("ヿ"));              // U+30FF digraph koto
+
+        // Actual phonetic kana SHOULD be detected
+        assert!(has_japanese_kana("안녕 こんにちは"));   // hiragana
+        assert!(has_japanese_kana("カタカナ"));         // katakana
+        assert!(has_japanese_kana("ママ大好き♪"));      // katakana + symbol (katakana detected)
+        assert!(has_japanese_kana("아...아아...クッ♡イクッ♡♡")); // katakana
+        assert!(has_japanese_kana("ｺﾝﾆﾁﾊ"));           // halfwidth katakana
     }
 
     #[test]
@@ -364,6 +462,17 @@ mod tests {
     fn detect_chinese_mix_below_25_percent_is_not_mix() {
         // 1 hanja vs 5 hangul = 20% < 25%
         assert!(!has_chinese_mix("안녕하세요你"));
+    }
+
+    #[test]
+    fn detect_chinese_mix_regression_from_logs() {
+        // Actual failure cases from speed-bench log
+        assert!(has_chinese_mix("观望정도는..."));       // hanja 观望 + hangul
+        assert!(has_chinese_mix("속...衣...?"));         // hanja 衣 + hangul
+        assert!(has_chinese_mix("说白了就是..."));       // hanja 说白了就是 + hangul
+        assert!(has_chinese_mix("축제의来往을眺める"));   // hanja 来往眺め + hangul
+        assert!(has_chinese_mix("사과 사탕为好ー♪"));     // hanja 为好 + hangul + symbols
+        assert!(has_chinese_mix("그...那就是...なの?!")); // hanja 那就是 + hangul + kana
     }
 
     #[test]
@@ -413,6 +522,80 @@ mod tests {
         assert!(err
             .iter()
             .any(|e| matches!(e, ValidationIssue::RefusalOrExplanation { .. })));
+    }
+
+    #[test]
+    fn extract_json_survives_stray_quote_in_explanation() {
+        // An unbalanced quote in prose before the JSON must not swallow the object.
+        let c = "He said \"hi.\n{\"translations\":[{\"id\":0,\"ko\":\"안녕\"}]}";
+        assert_eq!(
+            extract_json(c),
+            Some("{\"translations\":[{\"id\":0,\"ko\":\"안녕\"}]}".to_string())
+        );
+    }
+
+    #[test]
+    fn extract_json_skips_unbalanced_brace_in_explanation() {
+        // A stray '{' in prose has no matching close; the real object must still be found.
+        let c = "식 { 는 아님\n{\"translations\":[{\"id\":0,\"ko\":\"안녕\"}]}";
+        assert_eq!(
+            extract_json(c),
+            Some("{\"translations\":[{\"id\":0,\"ko\":\"안녕\"}]}".to_string())
+        );
+    }
+
+    #[test]
+    fn extract_json_handles_escaped_quote_and_brace_in_value() {
+        let c = r#"{"translations":[{"id":0,"ko":"a\"}b"}]}"#;
+        assert_eq!(extract_json(c), Some(c.to_string()));
+    }
+
+    #[test]
+    fn extract_json_fenced_with_braces_in_explanation() {
+        let c = "설명 {예시}\n```json\n{\"translations\":[{\"id\":0,\"ko\":\"안녕\"}]}\n```\n끝 }";
+        assert_eq!(
+            extract_json(c),
+            Some("{\"translations\":[{\"id\":0,\"ko\":\"안녕\"}]}".to_string())
+        );
+    }
+
+    #[test]
+    fn extract_json_none_for_mixed_text_with_non_translation_object() {
+        // Prose around a JSON object without "translations" is not a translation payload.
+        let c = "설명 {\"other\":1} 끝";
+        assert!(extract_json(c).is_none());
+    }
+
+    #[test]
+    fn extract_json_plain_json_without_translations_is_returned_as_is() {
+        // JSON-only content keeps the original fallback so the schema error surfaces.
+        let c = "{\"other\":1}";
+        assert_eq!(extract_json(c), Some(c.to_string()));
+    }
+
+    #[test]
+    fn offending_chars_lists_hanja_in_order_with_duplicates() {
+        let issue = ValidationIssue::ChineseMix {
+            id: 4,
+            text: "어떻든也好美......".to_string(),
+        };
+        assert_eq!(offending_chars(&issue), vec!['也', '好', '美']);
+    }
+
+    #[test]
+    fn offending_chars_lists_each_kana_occurrence() {
+        let issue = ValidationIssue::JapaneseRemains {
+            id: 0,
+            text: "ママ 최고♪".to_string(),
+        };
+        assert_eq!(offending_chars(&issue), vec!['マ', 'マ']);
+    }
+
+    #[test]
+    fn offending_chars_empty_for_non_text_issues() {
+        assert!(offending_chars(&ValidationIssue::MissingId(3)).is_empty());
+        assert!(offending_chars(&ValidationIssue::InvalidJson("x".into())).is_empty());
+        assert!(offending_chars(&ValidationIssue::TooLong { id: 1, len: 90 }).is_empty());
     }
 
     #[test]

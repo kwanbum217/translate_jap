@@ -128,6 +128,16 @@ fn horizontal_gap(a: &BBox, b: &BBox) -> f32 {
     }
 }
 
+/// Whether a box looks like a fragment of horizontal text (at least roughly as wide as tall).
+fn is_horizontalish(b: &BBox) -> bool {
+    b.width() >= b.height() * 0.8
+}
+
+/// Whether a box looks like a vertical text column (taller than wide).
+fn is_tall(b: &BBox) -> bool {
+    b.height() > b.width()
+}
+
 /// Whether two regions look like lines of the same bubble/text block.
 fn should_merge(a: &DetectedRegion, b: &DetectedRegion) -> bool {
     if a.class != b.class {
@@ -145,14 +155,61 @@ fn should_merge(a: &DetectedRegion, b: &DetectedRegion) -> bool {
     let avg_w = ((a.bbox.width() + b.bbox.width()) * 0.5).max(1.0);
 
     // Vertically stacked lines of same bubble: strong x overlap, small vertical gap.
-    if x_ov >= 0.3 && vgap <= (avg_h * 0.75).max(18.0) {
+    // Tall columns are only stacked within the same column, so they need a much
+    // stronger x overlap than stacked horizontal lines.
+    let tall_pair = is_tall(&a.bbox) && is_tall(&b.bbox);
+    let x_ov_min = if tall_pair { 0.6 } else { 0.3 };
+    if x_ov >= x_ov_min && vgap <= (avg_h * 0.75).max(18.0) {
         return true;
     }
-    // Side-by-side fragments (horizontal text fragments): strong y overlap, small horizontal gap.
-    if y_ov >= 0.5 && hgap <= (avg_w * 0.35).max(12.0) {
+    // Side-by-side fragments: only for horizontal text. Adjacent vertical columns
+    // overlap in y and are close in x, but must stay separate regions.
+    if is_horizontalish(&a.bbox)
+        && is_horizontalish(&b.bbox)
+        && y_ov >= 0.5
+        && hgap <= (avg_w * 0.35).max(12.0)
+    {
         return true;
     }
     false
+}
+
+/// Minimum IoU for treating two differently-classed boxes as the same region.
+const DEDUPE_IOU: f32 = 0.8;
+
+/// Deterministic class preference for dedupe ties (speech is the most specific).
+fn class_rank(class: RegionClass) -> u8 {
+    match class {
+        RegionClass::Speech => 0,
+        RegionClass::Narration => 1,
+        RegionClass::Sfx => 2,
+        RegionClass::Other => 3,
+    }
+}
+
+/// Drop near-identical boxes that differ only in class (e.g. narration vs speech
+/// detected on the same cover illustration). Highest confidence wins; ties are
+/// broken deterministically by class rank, then position.
+fn dedupe_cross_class(regions: Vec<DetectedRegion>) -> Vec<DetectedRegion> {
+    let mut sorted = regions;
+    sorted.sort_by(|a, b| {
+        b.confidence
+            .partial_cmp(&a.confidence)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| class_rank(a.class).cmp(&class_rank(b.class)))
+            .then_with(|| a.bbox.y1.partial_cmp(&b.bbox.y1).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| a.bbox.x1.partial_cmp(&b.bbox.x1).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    let mut keep: Vec<DetectedRegion> = Vec::with_capacity(sorted.len());
+    for r in sorted {
+        let duplicate = keep
+            .iter()
+            .any(|k| k.class != r.class && iou(&k.bbox, &r.bbox) >= DEDUPE_IOU);
+        if !duplicate {
+            keep.push(r);
+        }
+    }
+    keep
 }
 
 fn merge_two(a: &DetectedRegion, b: &DetectedRegion) -> DetectedRegion {
@@ -305,7 +362,7 @@ pub fn group_and_order(
         .into_iter()
         .filter(|r| min_side(&r.bbox) >= 12.0 && !r.bbox.is_empty())
         .collect();
-    let merged = merge_lines(filtered);
+    let merged = merge_lines(dedupe_cross_class(filtered));
     let text_regions = merged
         .into_iter()
         .map(|r| TextRegion {
@@ -484,6 +541,85 @@ mod tests {
     fn iou_identical_is_one() {
         let a = BBox::new(0.0, 0.0, 10.0, 10.0);
         assert!((iou(&a, &a) - 1.0).abs() < 1e-6);
+    }
+
+    // --- vertical column / duplicate-detection quality rules (docs/reviews/quality-bench.md) ---
+
+    /// Adjacent tall vertical columns must stay separate regions (p3 r2/r3 corpus merge).
+    #[test]
+    fn group_and_order_keeps_adjacent_vertical_columns_separate() {
+        let columns: Vec<DetectedRegion> = (0..4)
+            .map(|i| {
+                let x = 100.0 + i as f32 * 50.0; // 40 wide, 10px gap
+                det(x, 100.0, x + 40.0, 320.0, RegionClass::Speech)
+            })
+            .collect();
+        let out = group_and_order(columns, 1000, 1000);
+        assert_eq!(out.len(), 4, "adjacent vertical columns must not be merged: {out:?}");
+    }
+
+    /// Vertical fragments stacked inside the *same* column still merge (regression guard).
+    #[test]
+    fn group_and_order_merges_vertical_segments_in_same_column() {
+        let top = det(100.0, 100.0, 140.0, 200.0, RegionClass::Speech);
+        let bottom = det(100.0, 210.0, 140.0, 300.0, RegionClass::Speech);
+        let out = group_and_order(vec![top, bottom], 1000, 1000);
+        assert_eq!(out.len(), 1, "same-column vertical segments should merge: {out:?}");
+        assert!((out[0].bbox.y1 - 100.0).abs() < 1e-3);
+        assert!((out[0].bbox.y2 - 300.0).abs() < 1e-3);
+    }
+
+    /// Wide horizontal fragments side by side still merge (regression guard).
+    #[test]
+    fn group_and_order_merges_horizontal_fragments() {
+        let left = det(100.0, 100.0, 300.0, 130.0, RegionClass::Speech); // 200x30
+        let right = det(320.0, 100.0, 520.0, 130.0, RegionClass::Speech); // 20px gap
+        let out = group_and_order(vec![left, right], 1000, 1000);
+        assert_eq!(out.len(), 1, "horizontal fragments should merge: {out:?}");
+        assert!((out[0].bbox.x1 - 100.0).abs() < 1e-3);
+        assert!((out[0].bbox.x2 - 520.0).abs() < 1e-3);
+    }
+
+    /// Same area detected as two classes (p1 cover duplicate) keeps only the confident one.
+    #[test]
+    fn group_and_order_dedupes_cross_class_same_area() {
+        let narration = det_conf(100.0, 100.0, 200.0, 160.0, RegionClass::Narration, 0.7);
+        let speech = det_conf(105.0, 102.0, 205.0, 162.0, RegionClass::Speech, 0.9);
+        let out = group_and_order(vec![narration, speech], 1000, 1000);
+        assert_eq!(out.len(), 1, "near-identical cross-class boxes must dedupe: {out:?}");
+        assert_eq!(out[0].class, RegionClass::Speech);
+        assert!((out[0].confidence - 0.9).abs() < 1e-6);
+    }
+
+    /// Equal confidence: deterministic tie-break independent of input order.
+    #[test]
+    fn group_and_order_dedupe_tie_break_is_deterministic() {
+        let narration = det_conf(100.0, 100.0, 200.0, 160.0, RegionClass::Narration, 0.8);
+        let speech = det_conf(100.0, 100.0, 200.0, 160.0, RegionClass::Speech, 0.8);
+        let a = group_and_order(vec![narration.clone(), speech.clone()], 1000, 1000);
+        let b = group_and_order(vec![speech, narration], 1000, 1000);
+        assert_eq!(a.len(), 1, "identical cross-class boxes must dedupe: {a:?}");
+        assert_eq!(b.len(), 1, "identical cross-class boxes must dedupe: {b:?}");
+        assert_eq!(a[0].class, b[0].class, "tie-break must not depend on input order");
+        assert_eq!(a[0].class, RegionClass::Speech);
+    }
+
+    /// Clearly different boxes with different classes are both kept.
+    #[test]
+    fn group_and_order_keeps_distant_different_classes() {
+        let narration = det_conf(100.0, 100.0, 200.0, 160.0, RegionClass::Narration, 0.7);
+        let speech = det_conf(400.0, 100.0, 500.0, 160.0, RegionClass::Speech, 0.9);
+        let out = group_and_order(vec![narration, speech], 1000, 1000);
+        assert_eq!(out.len(), 2, "distant boxes must both survive: {out:?}");
+    }
+
+    /// Partial cross-class overlap below the dedupe threshold is not suppressed.
+    #[test]
+    fn group_and_order_keeps_low_iou_cross_class() {
+        let narration = det_conf(100.0, 100.0, 200.0, 160.0, RegionClass::Narration, 0.7);
+        let speech = det_conf(180.0, 100.0, 280.0, 160.0, RegionClass::Speech, 0.9);
+        let out = group_and_order(vec![narration, speech], 1000, 1000);
+        assert_eq!(out.len(), 2, "low IoU cross-class boxes must both survive: {out:?}");
     }
 
     #[test]

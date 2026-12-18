@@ -387,17 +387,54 @@ pub async fn translate_page(
     }
 }
 
+/// Corrective user message for the single retry. Lists each issue with its id, the
+/// offending text, and a concrete fix; asks for the full JSON object again (not a diff).
 fn build_correction_message(issues: &[ValidationIssue]) -> String {
     let mut s = String::from(
-        "이전 응답에 문제가 있습니다. 아래 문제를 고치고 JSON 객체만 다시 출력하세요. 설명/코드펜스/서론 금지.\n문제:\n",
+        "이전 응답에 문제가 있습니다. 아래 항목만 고쳐서 JSON 객체 하나로 다시 출력하세요. 설명/코드펜스/서론 금지.\n문제:\n",
     );
     for issue in issues {
         s.push_str("- ");
-        s.push_str(&issue.to_string());
+        s.push_str(&issue_fix_hint(issue));
         s.push('\n');
     }
-    s.push_str("위 항목을 id 그대로 한국어로 번역해 JSON으로만 응답하라.");
+    s.push_str(
+        "모든 region id를 빠짐없이 한 번씩 포함한 {\"translations\":[{\"id\":0,\"ko\":\"...\"}]} 형식의 JSON 객체 하나만 출력하라.",
+    );
     s
+}
+
+/// One line per issue: the id (or the failing form), the offending text, and the fix.
+fn issue_fix_hint(issue: &ValidationIssue) -> String {
+    match issue {
+        ValidationIssue::InvalidJson(_) => {
+            "JSON 형식 오류: 설명 없이 JSON 객체 하나({\"translations\": [...]})만 출력하라.".to_string()
+        }
+        ValidationIssue::MissingId(id) => {
+            format!("id {id}: 번역이 빠졌다. 이 id의 번역을 추가하라.")
+        }
+        ValidationIssue::UnexpectedId(id) => {
+            format!("id {id}: 입력에 없는 id다. 이 항목을 삭제하라.")
+        }
+        ValidationIssue::DuplicateId(id) => {
+            format!("id {id}: 중복되었다. 한 번만 남겨라.")
+        }
+        ValidationIssue::EmptyTranslation(id) => {
+            format!("id {id}: 번역이 비어 있다. 한국어 번역을 채워라.")
+        }
+        ValidationIssue::JapaneseRemains { id, text } => format!(
+            "id {id}: \"{text}\" 에 일본어 가나가 남아 있다. 가나를 한국어 발음이나 의성어/의태어로 바꿔라(예: 두근두근)."
+        ),
+        ValidationIssue::ChineseMix { id, text } => format!(
+            "id {id}: \"{text}\" 에 한자가 섞여 있다. 한자를 쓰지 말고 한글로만 번역하라."
+        ),
+        ValidationIssue::TooLong { id, len } => {
+            format!("id {id}: {len}자로 너무 길다. 원문 길이에 맞게 짧게 줄여라.")
+        }
+        ValidationIssue::RefusalOrExplanation { id, text } => format!(
+            "id {id}: \"{text}\" 은 설명/거부 문장이다. 번역문만 남겨라."
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -420,6 +457,130 @@ mod tests {
         // Wildcard bind address with explicit port.
         let c = OllamaClient::new("0.0.0.0:11434", "m");
         assert_eq!(c.config().base_url, "http://127.0.0.1:11434");
+    }
+
+    #[test]
+    fn correction_message_japanese_remains_names_id_text_and_fix() {
+        let msg = build_correction_message(&[ValidationIssue::JapaneseRemains {
+            id: 3,
+            text: "좋아ー! こんにちは".to_string(),
+        }]);
+        assert!(msg.contains("id 3"), "missing id: {msg}");
+        assert!(msg.contains("좋아ー! こんにちは"), "missing offending text: {msg}");
+        assert!(msg.contains("한국어 발음"), "missing kana fix instruction: {msg}");
+    }
+
+    #[test]
+    fn correction_message_chinese_mix_asks_hangul_only() {
+        let msg = build_correction_message(&[ValidationIssue::ChineseMix {
+            id: 1,
+            text: "观望정도는...".to_string(),
+        }]);
+        assert!(msg.contains("id 1"), "missing id: {msg}");
+        assert!(msg.contains("观望정도는..."), "missing offending text: {msg}");
+        assert!(msg.contains("한자"), "missing hanja instruction: {msg}");
+        assert!(msg.contains("한글로만"), "missing hangul-only instruction: {msg}");
+    }
+
+    #[test]
+    fn correction_message_invalid_json_asks_single_object() {
+        let msg = build_correction_message(&[ValidationIssue::InvalidJson("expected value".into())]);
+        assert!(msg.contains("JSON 객체 하나"), "missing single-object instruction: {msg}");
+        assert!(msg.contains("JSON 객체 하나만"), "missing single-object-only instruction: {msg}");
+    }
+
+    #[test]
+    fn correction_message_chinese_mix_lists_offending_chars() {
+        let msg = build_correction_message(&[ValidationIssue::ChineseMix {
+            id: 4,
+            text: "어떻든也好美......".to_string(),
+        }]);
+        assert!(msg.contains("id 4"), "missing id: {msg}");
+        assert!(
+            msg.contains("문제 문자: 也, 好, 美"),
+            "missing offending char list: {msg}"
+        );
+        assert!(msg.contains("한글로만"), "missing hangul-only instruction: {msg}");
+    }
+
+    #[test]
+    fn correction_message_japanese_remains_lists_each_kana() {
+        let msg = build_correction_message(&[ValidationIssue::JapaneseRemains {
+            id: 0,
+            text: "ママ 최고♪".to_string(),
+        }]);
+        assert!(
+            msg.contains("문제 문자: マ, マ"),
+            "missing offending kana list: {msg}"
+        );
+        assert!(msg.contains("한국어 발음"), "missing kana fix: {msg}");
+    }
+
+    #[test]
+    fn correction_message_asks_not_to_reuse_previous_response() {
+        let msg = build_correction_message(&[ValidationIssue::ChineseMix {
+            id: 1,
+            text: "观望정도는...".to_string(),
+        }]);
+        assert!(
+            msg.contains("재사용하지 말"),
+            "missing no-reuse instruction: {msg}"
+        );
+    }
+
+    #[test]
+    fn page_num_predict_has_4096_floor() {
+        assert_eq!(page_num_predict(1024, 8192), 4096);
+        assert_eq!(page_num_predict(4096, 8192), 4096);
+        assert_eq!(page_num_predict(6000, 8192), 6000);
+    }
+
+    #[test]
+    fn page_num_predict_never_exceeds_num_ctx() {
+        assert_eq!(page_num_predict(1024, 2048), 2048);
+        assert_eq!(page_num_predict(8192, 8192), 8192);
+    }
+
+    #[test]
+    fn correction_message_covers_length_refusal_and_id_set_issues() {
+        let msg = build_correction_message(&[
+            ValidationIssue::TooLong { id: 4, len: 90 },
+            ValidationIssue::RefusalOrExplanation {
+                id: 5,
+                text: "설명입니다".to_string(),
+            },
+            ValidationIssue::MissingId(6),
+            ValidationIssue::UnexpectedId(7),
+            ValidationIssue::DuplicateId(8),
+            ValidationIssue::EmptyTranslation(9),
+        ]);
+        assert!(msg.contains("id 4") && msg.contains("90자"), "length: {msg}");
+        assert!(msg.contains("id 5") && msg.contains("설명입니다"), "refusal: {msg}");
+        assert!(msg.contains("id 6") && msg.contains("빠졌"), "missing: {msg}");
+        assert!(msg.contains("id 7") && msg.contains("삭제"), "unexpected: {msg}");
+        assert!(msg.contains("id 8") && msg.contains("중복"), "duplicate: {msg}");
+        assert!(msg.contains("id 9") && msg.contains("비어"), "empty: {msg}");
+    }
+
+    #[test]
+    fn correction_message_preserves_issue_order() {
+        let msg = build_correction_message(&[
+            ValidationIssue::MissingId(2),
+            ValidationIssue::UnexpectedId(7),
+            ValidationIssue::DuplicateId(0),
+        ]);
+        let a = msg.find("id 2").expect("id 2 present");
+        let b = msg.find("id 7").expect("id 7 present");
+        let c = msg.find("id 0").expect("id 0 present");
+        assert!(a < b && b < c, "issue order not preserved: {msg}");
+    }
+
+    #[test]
+    fn correction_message_empty_issues_keeps_base_instruction() {
+        let msg = build_correction_message(&[]);
+        assert!(msg.contains("이전 응답에 문제가 있습니다"));
+        assert!(msg.contains("JSON 객체 하나"));
+        assert!(msg.contains("{\"translations\""), "retry format missing: {msg}");
     }
 
     #[test]

@@ -13,6 +13,10 @@ use crate::error::{MlError, Result};
 /// Environment variable used to select the execution provider.
 pub const EP_ENV_VAR: &str = "TRANSLATE_JAP_ML_EP";
 
+/// Environment variable used to select the execution provider for LaMa only.
+/// When unset, falls back to `EP_ENV_VAR`.
+pub const LAMA_EP_ENV_VAR: &str = "TRANSLATE_JAP_LAMA_EP";
+
 /// Default selection value: stable CPU.
 pub const DEFAULT_EP: &str = "cpu";
 
@@ -56,6 +60,25 @@ pub fn ep_selection_from_env_value(value: Option<String>) -> Result<EpSelection>
 /// Resolve the selection from the environment.
 pub fn ep_selection_from_env() -> Result<EpSelection> {
     ep_selection_from_env_value(std::env::var(EP_ENV_VAR).ok())
+}
+
+/// Resolve LaMa EP selection from explicit values: lama-specific overrides global.
+pub fn lama_ep_selection_from_env_values(
+    lama_value: Option<String>,
+    global_value: Option<String>,
+) -> Result<EpSelection> {
+    match lama_value {
+        Some(v) => parse_ep_selection(&v),
+        None => ep_selection_from_env_value(global_value),
+    }
+}
+
+/// Resolve LaMa EP selection from the environment.
+pub fn lama_ep_selection_from_env() -> Result<EpSelection> {
+    lama_ep_selection_from_env_values(
+        std::env::var(LAMA_EP_ENV_VAR).ok(),
+        std::env::var(EP_ENV_VAR).ok(),
+    )
 }
 
 /// Build the execution provider dispatch list for a selection.
@@ -148,4 +171,29 @@ mod tests {
         assert_eq!(eps[0].name(), "CoreMLExecutionProvider");
         assert_eq!(eps[1].name(), "CPUExecutionProvider");
     }
+
+    #[test]
+    fn lama_ep_selection_prefers_lama_env_over_global() {
+        let sel = lama_ep_selection_from_env_values(Some("coreml".to_string()), Some("cpu".to_string())).unwrap();
+        assert_eq!(sel, EpSelection::CoreMl);
+    }
+
+    #[test]
+    fn lama_ep_selection_falls_back_to_global() {
+        let sel = lama_ep_selection_from_env_values(None, Some("coreml".to_string())).unwrap();
+        assert_eq!(sel, EpSelection::CoreMl);
+    }
+
+    #[test]
+    fn lama_ep_selection_defaults_to_cpu_when_both_unset() {
+        let sel = lama_ep_selection_from_env_values(None, None).unwrap();
+        assert_eq!(sel, EpSelection::Cpu);
+    }
+
+    #[test]
+    fn lama_ep_selection_rejects_invalid_lama_value() {
+        let r = lama_ep_selection_from_env_values(Some("bogus".to_string()), Some("coreml".to_string()));
+        assert!(matches!(r, Err(crate::error::MlError::InvalidModel(_))));
+    }
 }
+

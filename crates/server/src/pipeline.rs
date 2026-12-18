@@ -11,8 +11,10 @@
 //! - render: DB cache key from `render_cache_key`
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::io::Cursor;
-use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -287,10 +289,75 @@ fn encode_png_gray(mask: &image::GrayImage) -> Result<Vec<u8>> {
 }
 
 fn encode_png_rgb(img: &image::RgbImage) -> Result<Vec<u8>> {
-    let dyn_img = image::DynamicImage::ImageRgb8(img.clone());
+    use image::ImageEncoder;
     let mut buf = Vec::new();
-    dyn_img.write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)?;
+    image::codecs::png::PngEncoder::new(&mut buf).write_image(
+        img.as_raw(),
+        img.width(),
+        img.height(),
+        image::ExtendedColorType::Rgb8,
+    )?;
     Ok(buf)
+}
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Write `bytes` to `path` via a sibling temp file and rename, so readers
+/// (and interrupted runs) never observe a half-written cache file.
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "cache".to_string());
+    let seq = TMP_SEQ.fetch_add(1, AtomicOrdering::SeqCst);
+    let tmp = path.with_file_name(format!(".{name}.tmp-{}-{seq}", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+/// Encode a clean background as PNG and atomically store it at `path`,
+/// all on the blocking pool. Returns the image for the typesetting step.
+async fn persist_clean_png(
+    dir: &Path,
+    path: &Path,
+    img: image::RgbImage,
+) -> Result<image::RgbImage> {
+    let dir = dir.to_path_buf();
+    let path = path.to_path_buf();
+    let img = tokio::task::spawn_blocking(move || -> Result<image::RgbImage> {
+        std::fs::create_dir_all(&dir)?;
+        let bytes = encode_png_rgb(&img)?;
+        write_atomic(&path, &bytes)?;
+        Ok(img)
+    })
+    .await??;
+    Ok(img)
+}
+
+/// Run the translate and clean-background stages concurrently.
+///
+/// Both futures are driven to completion (or cancellation), so the clean
+/// background cache is still written when translation fails. The translate
+/// error is reported first, then the clean error.
+async fn overlap_stages<TA, TB>(
+    translate: impl Future<Output = Result<TA>>,
+    clean: impl Future<Output = Result<TB>>,
+) -> Result<(TA, TB)> {
+    let (t, c) = tokio::join!(translate, clean);
+    Ok((t?, c?))
+}
+
+/// White-fill masked pixels on the blocking pool (LaMa fallback path).
+async fn white_fill_async(
+    image: &image::RgbImage,
+    mask: &image::GrayImage,
+) -> Result<image::RgbImage> {
+    let img = image.clone();
+    let m = mask.clone();
+    Ok(tokio::task::spawn_blocking(move || white_fill_mask(&img, &m)).await?)
 }
 
 /// White-fill every masked pixel (LaMa fallback / skip-inpaint path).
@@ -614,66 +681,17 @@ impl PageEngine {
         );
         check_cancelled(cancel)?;
 
-        // 5. Translate.
-        let translate_start = Instant::now();
-        let target_positions: Vec<usize> = regions
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| {
-                r.jp.as_deref()
-                    .map(|s| !s.trim().is_empty())
-                    .unwrap_or(false)
-            })
-            .map(|(i, _)| i)
-            .collect();
-        let mut cache_hit = false;
-        if target_positions.is_empty() {
-            store.update_page_status(page_id, PageStatus::Translated, None)?;
-        } else {
-            let targets: Vec<Region> = target_positions
-                .iter()
-                .map(|&i| regions[i].clone())
-                .collect();
-            let previous = self.previous_context(&book_id, page.idx);
-            let (translations, hit) = self
-                .translate_targets(&book_id, &targets, previous, opts.force, cancel)
-                .await?;
-            cache_hit = hit;
-            let ko_by_id: HashMap<i64, String> = translations.into_iter().collect();
-            for &pos in &target_positions {
-                let idx = regions[pos].idx as i64;
-                if let Some(ko) = ko_by_id.get(&idx) {
-                    store.update_region(
-                        &regions[pos].id,
-                        &RegionPatch {
-                            ko: Some(Some(ko.clone())),
-                            ..Default::default()
-                        },
-                    )?;
-                    regions[pos].ko = Some(ko.clone());
-                }
-            }
-            store.update_page_status(page_id, PageStatus::Translated, None)?;
-        }
-        timings.translate_ms = elapsed_ms(translate_start);
-        emit(
-            events,
-            JobEvent::PageTranslated {
-                page: page.idx,
-                page_id: page_id.to_string(),
-                regions: target_positions.len(),
-                cache_hit,
-                ms: timings.translate_ms,
-            },
-        );
-        check_cancelled(cancel)?;
-
-        // 6. Inpaint (clean background cache / white-fill fallback).
-        let inpaint_start = Instant::now();
-        let clean = self
-            .clean_background(&image, &mask, &image_sha, opts.skip_inpaint)
-            .await?;
-        timings.inpaint_ms = elapsed_ms(inpaint_start);
+        // 5+6. Translate (LLM or cache) and clean background (cache / LaMa /
+        // white-fill) overlap: the clean stage needs only image + mask, so
+        // inpainting runs while the LLM request is in flight. Each stage
+        // reports its own duration; `total_ms` stays wall-clock.
+        let translate_stage =
+            self.translate_stage(&book_id, &page, &mut regions, opts, cancel, events);
+        let clean_stage = self.clean_stage(&image, &mask, &image_sha, opts.skip_inpaint, cancel);
+        let ((translate_ms, cache_hit), (clean, inpaint_ms)) =
+            overlap_stages(translate_stage, clean_stage).await?;
+        timings.translate_ms = translate_ms;
+        timings.inpaint_ms = inpaint_ms;
         check_cancelled(cancel)?;
 
         // 7. Typeset + save.
@@ -773,8 +791,96 @@ impl PageEngine {
         Ok((cached_regions, mask, mask_hash))
     }
 
+    /// Translate the page's OCR'd regions (or serve them from the translation
+    /// cache), write `ko` to the DB and record the translate stage time.
+    /// Returns `(translate_ms, cache_hit)`.
+    async fn translate_stage(
+        &self,
+        book_id: &str,
+        page: &Page,
+        regions: &mut [Region],
+        opts: &PageOptions,
+        cancel: &CancellationToken,
+        events: Option<&EventSink>,
+    ) -> Result<(u64, bool)> {
+        let start = Instant::now();
+        let store = self.store();
+        let page_id = page.id.as_str();
+        let target_positions: Vec<usize> = regions
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                r.jp.as_deref()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let mut cache_hit = false;
+        if target_positions.is_empty() {
+            store.update_page_status(page_id, PageStatus::Translated, None)?;
+        } else {
+            let targets: Vec<Region> = target_positions
+                .iter()
+                .map(|&i| regions[i].clone())
+                .collect();
+            let previous = self.previous_context(book_id, page.idx);
+            let (translations, hit) = self
+                .translate_targets(book_id, &targets, previous, opts.force, cancel)
+                .await?;
+            cache_hit = hit;
+            let ko_by_id: HashMap<i64, String> = translations.into_iter().collect();
+            for &pos in &target_positions {
+                let idx = regions[pos].idx as i64;
+                if let Some(ko) = ko_by_id.get(&idx) {
+                    store.update_region(
+                        &regions[pos].id,
+                        &RegionPatch {
+                            ko: Some(Some(ko.clone())),
+                            ..Default::default()
+                        },
+                    )?;
+                    regions[pos].ko = Some(ko.clone());
+                }
+            }
+            store.update_page_status(page_id, PageStatus::Translated, None)?;
+        }
+        let ms = elapsed_ms(start);
+        emit(
+            events,
+            JobEvent::PageTranslated {
+                page: page.idx,
+                page_id: page_id.to_string(),
+                regions: target_positions.len(),
+                cache_hit,
+                ms,
+            },
+        );
+        Ok((ms, cache_hit))
+    }
+
+    /// Clean background for the page, cancellable. Returns `(image, inpaint_ms)`.
+    async fn clean_stage(
+        &self,
+        image: &image::RgbImage,
+        mask: &image::GrayImage,
+        image_sha: &str,
+        skip_inpaint: bool,
+        cancel: &CancellationToken,
+    ) -> Result<(image::RgbImage, u64)> {
+        let start = Instant::now();
+        let clean = tokio::select! {
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+            res = self.clean_background(image, mask, image_sha, skip_inpaint) => res?,
+        };
+        Ok((clean, elapsed_ms(start)))
+    }
+
     /// Inpainted background, reusing the clean-background file cache.
     /// Falls back to a white-filled mask area when LaMa fails.
+    ///
+    /// Blocking work (white fill, PNG encode, cache write) runs on the
+    /// blocking pool, and cache files are written atomically.
     async fn clean_background(
         &self,
         image: &image::RgbImage,
@@ -803,36 +909,27 @@ impl PageEngine {
             tracing::warn!(path = %clean_path.display(), "clean bg cache unreadable or wrong size; re-inpainting");
         }
 
-        let mask_empty = !mask.pixels().any(|p| p.0[0] > 0);
+        // An empty mask makes the white fill a no-op, so one path covers both.
+        let mask_empty = !mask.as_raw().iter().any(|&v| v > 0);
         if mask_empty || skip_inpaint {
-            let bg = if mask_empty {
-                image.clone()
-            } else {
-                white_fill_mask(image, mask)
-            };
-            tokio::fs::create_dir_all(&clean_dir).await?;
-            tokio::fs::write(&clean_path, encode_png_rgb(&bg)?).await?;
-            return Ok(bg);
+            let bg = white_fill_async(image, mask).await?;
+            return persist_clean_png(&clean_dir, &clean_path, bg).await;
         }
 
         let Some(lama) = self.inner.lama.clone() else {
             tracing::warn!(
                 "lama model not loaded (deferred engine); falling back to white-filled mask area"
             );
-            return Ok(white_fill_mask(image, mask));
+            return white_fill_async(image, mask).await;
         };
         let img = image.clone();
         let mask_clone = mask.clone();
         let result = tokio::task::spawn_blocking(move || lama.inpaint(&img, &mask_clone)).await?;
         match result {
-            Ok(bg) => {
-                tokio::fs::create_dir_all(&clean_dir).await?;
-                tokio::fs::write(&clean_path, encode_png_rgb(&bg)?).await?;
-                Ok(bg)
-            }
+            Ok(bg) => persist_clean_png(&clean_dir, &clean_path, bg).await,
             Err(e) => {
                 tracing::warn!(error = %e, "LaMa inpainting failed; falling back to white-filled mask area");
-                Ok(white_fill_mask(image, mask))
+                white_fill_async(image, mask).await
             }
         }
     }
@@ -1775,5 +1872,296 @@ mod tests {
                 page.idx
             );
         }
+    }
+
+    fn unique_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "tj-pipe-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn overlap_stages_runs_both_futures_concurrently() {
+        // Each stage waits on a 2-party barrier. Sequential execution would
+        // deadlock, so the timeout turns an un-overlapped run into a failure.
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let b1 = barrier.clone();
+        let b2 = barrier.clone();
+        let translate = async move {
+            b1.wait().await;
+            Ok::<_, Error>(1u8)
+        };
+        let clean = async move {
+            b2.wait().await;
+            Ok::<_, Error>(2u8)
+        };
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            overlap_stages(translate, clean),
+        )
+        .await
+        .expect("stages must run concurrently (barrier deadlocked)");
+        assert_eq!(res.unwrap(), (1u8, 2u8));
+    }
+
+    #[tokio::test]
+    async fn overlap_stages_translate_error_still_lets_clean_finish() {
+        let clean_done = Arc::new(AtomicUsize::new(0));
+        let flag = clean_done.clone();
+        let translate = async { Err::<u8, Error>(Error::Other("boom".into())) };
+        let clean = async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            flag.fetch_add(1, AtomicOrdering::SeqCst);
+            Ok::<_, Error>(7u8)
+        };
+        let res = overlap_stages(translate, clean).await;
+        assert!(
+            matches!(&res, Err(Error::Other(m)) if m == "boom"),
+            "translate error must be returned: {res:?}"
+        );
+        assert_eq!(
+            clean_done.load(AtomicOrdering::SeqCst),
+            1,
+            "clean background must finish (and cache) even when translation fails"
+        );
+    }
+
+    #[tokio::test]
+    async fn overlap_stages_clean_error_is_returned_when_translate_ok() {
+        let translate = async { Ok::<_, Error>(3u8) };
+        let clean = async { Err::<u8, Error>(Error::Other("clean io".into())) };
+        let res = overlap_stages(translate, clean).await;
+        assert!(
+            matches!(&res, Err(Error::Other(m)) if m == "clean io"),
+            "clean error must propagate: {res:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn overlap_stages_cancellation_returns_cancelled() {
+        let cancel = CancellationToken::new();
+        let c1 = cancel.clone();
+        let c2 = cancel.clone();
+        let translate = async move {
+            c1.cancelled().await;
+            Err::<u8, Error>(Error::Cancelled)
+        };
+        let clean = async move {
+            c2.cancelled().await;
+            Err::<u8, Error>(Error::Cancelled)
+        };
+        let canceller = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            canceller.cancel();
+        });
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            overlap_stages(translate, clean),
+        )
+        .await
+        .expect("cancellation must end both stages");
+        assert!(matches!(res, Err(Error::Cancelled)), "got: {res:?}");
+    }
+
+    #[tokio::test]
+    async fn persist_clean_png_matches_sync_encoder_and_leaves_no_temp_files() {
+        let dir = unique_dir("persist");
+        let path = dir.join("key_1.png");
+        let img = image::RgbImage::from_fn(17, 9, |x, y| {
+            image::Rgb([(x * 10) as u8, (y * 20) as u8, 77])
+        });
+        let expected = encode_png_rgb(&img).unwrap();
+
+        let returned = persist_clean_png(&dir, &path, img.clone()).await.unwrap();
+        assert_eq!(returned.as_raw(), img.as_raw(), "image must be handed back");
+
+        let on_disk = std::fs::read(&path).unwrap();
+        assert_eq!(on_disk, expected, "offloaded PNG must be byte-identical");
+        let decoded = image::load_from_memory(&on_disk).unwrap().to_rgb8();
+        assert_eq!(decoded.dimensions(), (17, 9));
+        assert_eq!(decoded.as_raw(), img.as_raw());
+
+        let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(entries.len(), 1, "no temp files may remain after a write");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_atomic_replaces_existing_file_without_temp_leftovers() {
+        let dir = unique_dir("atomic");
+        let path = dir.join("cache.png");
+        std::fs::write(&path, b"old-contents").unwrap();
+        write_atomic(&path, b"new-contents").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new-contents");
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec!["cache.png".to_string()], "temp file leaked");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Seed detector/OCR/translation caches and a source image so that
+    /// `process_page` runs fully on a deferred engine (no ONNX, no LLM).
+    fn seed_page(
+        store: &Store,
+        cfg: &AppConfig,
+        book_id: &str,
+        idx: i32,
+        jp: &str,
+        cached_ko: Option<&str>,
+    ) -> Page {
+        let rel = format!("books/{book_id}/pages/{idx:03}.png");
+        let abs = cfg.resolve_data_path(&rel);
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        let img = image::RgbImage::from_pixel(40, 40, image::Rgb([200, 30, 30]));
+        let mut buf = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(&abs, &buf).unwrap();
+        let sha = sha256_hex(&buf);
+
+        let page = store.insert_page_parts(book_id, idx, &rel, 40, 40).unwrap();
+
+        let bbox = BBox::new(2.0, 2.0, 20.0, 20.0);
+        let mut mask = image::GrayImage::new(40, 40);
+        for y in 2..20 {
+            for x in 2..20 {
+                mask.put_pixel(x, y, image::Luma([255]));
+            }
+        }
+        let masks_dir = cfg.cache_dir().join("masks");
+        std::fs::create_dir_all(&masks_dir).unwrap();
+        mask.save_with_format(
+            masks_dir.join(format!("{sha}.png")),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        let detect = serialize_detect_cache(
+            &[CachedRegion {
+                bbox,
+                class: RegionClass::Speech,
+                confidence: None,
+            }],
+            "maskhash",
+            &format!("cache/masks/{sha}.png"),
+        );
+        store.cache_put(&detect_cache_key(&sha), &detect).unwrap();
+
+        let padded = bbox.pad(4.0, 40.0, 40.0);
+        store.cache_put(&ocr_cache_key(&sha, &padded), jp).unwrap();
+
+        if let Some(ko) = cached_ko {
+            let input = llm::PageInput {
+                regions: vec![llm::RegionInput {
+                    id: 0,
+                    jp: jp.to_string(),
+                    class: "speech".to_string(),
+                }],
+                glossary: vec![],
+                previous: vec![],
+            };
+            let key = llm::cache_key(&cfg.ollama_model, &input);
+            store
+                .cache_put(&key, &serialize_translations(&[(0, ko.to_string())]))
+                .unwrap();
+        }
+        page
+    }
+
+    /// Needs the local (git-ignored) font asset, so it is opt-in:
+    /// `cargo test -p translate-jap-server -- --ignored overlapped_success`.
+    #[tokio::test]
+    #[ignore = "requires assets/fonts/NotoSansKR-Variable.ttf (git-ignored local asset)"]
+    async fn process_page_overlapped_success_renders_done_with_clean_and_translation() {
+        let (_engine0, store, cfg0) = deferred_engine("overlap-ok");
+        let font = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/fonts/NotoSansKR-Variable.ttf");
+        let cfg = AppConfig {
+            font_path: font,
+            ..cfg0
+        };
+        let engine = PageEngine::load_deferred(cfg.clone(), store.clone()).unwrap();
+        let book = store.create_book("Overlap OK", None).unwrap();
+        let page = seed_page(&store, &cfg, &book.id, 0, "こんにちは", Some("안녕하세요"));
+        let (tx, mut rx) = broadcast::channel::<JobEvent>(64);
+
+        let outcome = engine
+            .process_page_with_events(
+                &page.id,
+                &PageOptions::default(),
+                &CancellationToken::new(),
+                Some(&tx),
+            )
+            .await
+            .unwrap();
+
+        assert!(outcome.cache_hit_translate);
+        let stored = store.get_page(&page.id).unwrap();
+        assert_eq!(stored.status, PageStatus::Rendered);
+        assert!(stored.error.is_none());
+        let translated = cfg.resolve_data_path(stored.translated_path.as_deref().unwrap());
+        assert!(translated.is_file(), "rendered webp must exist");
+        // Deferred engine (no LaMa): the white-fill background is used for
+        // the render and is not cached, so only the render output is checked.
+        assert_eq!(outcome.regions[0].ko.as_deref(), Some("안녕하세요"));
+
+        let mut events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+        let pos_t = events
+            .iter()
+            .position(|e| matches!(e, JobEvent::PageTranslated { .. }))
+            .expect("PageTranslated emitted");
+        let pos_r = events
+            .iter()
+            .position(|e| matches!(e, JobEvent::PageRendered { .. }))
+            .expect("PageRendered emitted");
+        assert!(pos_t < pos_r, "PageTranslated must precede PageRendered");
+
+        let t = &outcome.timings;
+        assert!(
+            t.total_ms >= t.translate_ms.max(t.inpaint_ms),
+            "total wall clock must cover each overlapped stage: {t:?}"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[tokio::test]
+    async fn process_page_translation_failure_keeps_clean_cache_and_marks_failed() {
+        // No translation cache and the LLM endpoint is closed, so the
+        // translate stage fails while the clean stage still completes.
+        let (engine, store, cfg) = deferred_engine("overlap-fail");
+        let book = store.create_book("Overlap Fail", None).unwrap();
+        let page = seed_page(&store, &cfg, &book.id, 0, "こんにちは", None);
+
+        let err = engine
+            .process_page(&page.id, &PageOptions::default(), &CancellationToken::new())
+            .await;
+        assert!(err.is_err(), "translation must fail: {err:?}");
+
+        let stored = store.get_page(&page.id).unwrap();
+        assert_eq!(stored.status, PageStatus::Failed);
+        assert!(stored.error.is_some(), "error must be stored");
+        assert!(stored.translated_path.is_none(), "no render on failure");
+        // No LaMa model here, so the white-fill fallback is not cached; the
+        // clean stage must still have completed without leaving temp files.
+        let clean_dir = cfg.cache_dir().join("clean");
+        if clean_dir.exists() {
+            for entry in std::fs::read_dir(&clean_dir).unwrap() {
+                let name = entry.unwrap().file_name().to_string_lossy().to_string();
+                assert!(!name.starts_with('.'), "temp file leaked: {name}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

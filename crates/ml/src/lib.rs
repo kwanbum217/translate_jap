@@ -32,13 +32,24 @@ pub(crate) fn ort_env() -> Result<&'static ort::environment::Environment> {
 
 /// Build an optimized ORT session for a model file.
 pub(crate) fn build_session(path: &std::path::Path) -> Result<ort::session::Session> {
+    let selection = execution::ep_selection_from_env()?;
+    build_session_with_selection(path, selection)
+}
+
+/// Build an optimized ORT session for the LaMa model (honors TRANSLATE_JAP_LAMA_EP override).
+pub(crate) fn build_session_for_lama(path: &std::path::Path) -> Result<ort::session::Session> {
+    let selection = execution::lama_ep_selection_from_env()?;
+    build_session_with_selection(path, selection)
+}
+
+pub(crate) fn build_session_with_selection(
+    path: &std::path::Path,
+    selection: execution::EpSelection,
+) -> Result<ort::session::Session> {
     if !path.is_file() {
         return Err(MlError::MissingModel(path.to_path_buf()));
     }
     let env = ort_env()?;
-    // Explicit execution provider policy: default is the stable CPU
-    // execution provider only; CoreML is opt-in via TRANSLATE_JAP_ML_EP.
-    let selection = execution::ep_selection_from_env()?;
     let session = ort::session::Session::builder(env)
         .map_err(|e| -> ort::Error { e.into() })?
         // Never let ORT auto-register additional execution providers (e.g.
@@ -131,4 +142,18 @@ mod tests {
         }
         assert_eq!(std::env::var(key).ok().as_deref(), Some("cpu"));
     }
+
+    #[test]
+    fn build_session_for_lama_rejects_invalid_lama_ep() {
+        let _guard = EnvVarSetGuard::set(execution::LAMA_EP_ENV_VAR, "bogus");
+        let dir = std::env::temp_dir().join(format!("tj-ml-lama-ep-invalid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("model.onnx");
+        std::fs::write(&path, b"not-an-onnx-model").unwrap();
+        let err = build_session_for_lama(&path).unwrap_err();
+        assert!(matches!(err, MlError::InvalidModel(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
+

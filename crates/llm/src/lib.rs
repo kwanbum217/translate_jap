@@ -447,12 +447,11 @@ mod contract_tests {
     }
 
     #[test]
-    fn validate_rejects_non_json_preface() {
+    fn validate_accepts_json_with_prefixed_explanation() {
+        // New behavior: extract JSON even with prefixed explanation
         let content = "Sure! {\"translations\":[{\"id\":0,\"ko\":\"안녕\"}]}";
-        let err = validate_response(content, &[0]).unwrap_err();
-        assert!(err
-            .iter()
-            .any(|e| matches!(e, ValidationIssue::InvalidJson(_))));
+        let got = validate_response(content, &[0]).unwrap();
+        assert_eq!(got[0].ko, "안녕");
     }
 
     #[test]
