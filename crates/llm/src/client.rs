@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
+use translate_jap_core::config::normalize_ollama_url;
 
 use crate::prompt::{build_messages, translation_json_schema};
 use crate::validate::validate_response_for_input;
@@ -52,7 +53,7 @@ pub struct OllamaClient {
 impl OllamaClient {
     pub fn new(base_url: impl Into<String>, model: impl Into<String>) -> Self {
         let cfg = LlmConfig {
-            base_url: normalize_base_url(&base_url.into()),
+            base_url: normalize_ollama_url(&base_url.into()),
             model: model.into(),
             ..LlmConfig::default()
         };
@@ -61,7 +62,7 @@ impl OllamaClient {
 
     pub fn with_config(cfg: LlmConfig) -> Self {
         let mut cfg = cfg;
-        cfg.base_url = normalize_base_url(&cfg.base_url);
+        cfg.base_url = normalize_ollama_url(&cfg.base_url);
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(cfg.timeout_secs))
             .build()
@@ -126,11 +127,13 @@ impl OllamaClient {
                                 out.size_vram = m.size_vram;
                                 out.size_total = m.size;
                                 out.context_length = m.context_length;
-                                out.processor = m.processor.clone().or_else(|| derive_processor(m.size_vram, m.size));
+                                out.processor = m
+                                    .processor
+                                    .clone()
+                                    .or_else(|| derive_processor(m.size_vram, m.size));
                             } else {
                                 out.model_loaded = false;
                             }
-                            out.ok = out.error.is_none();
                         }
                         Err(e) => {
                             out.error = Some(format!("ps decode: {e}"));
@@ -145,10 +148,9 @@ impl OllamaClient {
             }
         }
 
-        // ok is true when we could talk to ollama (version succeeded) even if model not loaded.
-        if out.ollama_version.is_some() && out.error.is_none() {
-            out.ok = true;
-        }
+        // ok requires a decoded version and no endpoint error,
+        // even if the model is not loaded.
+        out.ok = out.ollama_version.is_some() && out.error.is_none();
 
         out
     }
@@ -207,10 +209,16 @@ impl OllamaClient {
         }
 
         let parsed: ChatResponse = serde_json::from_str(&text)?;
-        let content = parsed.message.map(|m| m.content).unwrap_or_default();
+        let content = match parsed.message {
+            Some(m) => m.content,
+            None => {
+                warn!(model = %self.cfg.model, "ollama chat response has no message");
+                return Err(LlmError::EmptyContent);
+            }
+        };
         if content.trim().is_empty() {
-            // keep as error? sometimes model returns empty; treat as empty content
             warn!(model = %self.cfg.model, "ollama returned empty content");
+            return Err(LlmError::EmptyContent);
         }
 
         let result = ChatResult {
@@ -238,15 +246,6 @@ impl OllamaClient {
     }
 }
 
-fn normalize_base_url(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        trimmed.to_string()
-    } else {
-        format!("http://{trimmed}")
-    }
-}
-
 fn truncate_body(s: &str, max: usize) -> String {
     if s.len() <= max {
         s.to_string()
@@ -261,9 +260,10 @@ fn truncate_body(s: &str, max: usize) -> String {
 
 fn pick_loaded_model<'a>(configured: &str, models: &'a [PsModel]) -> Option<&'a PsModel> {
     // exact match on name or model field
-    if let Some(m) = models.iter().find(|m| {
-        m.name.as_deref() == Some(configured) || m.model.as_deref() == Some(configured)
-    }) {
+    if let Some(m) = models
+        .iter()
+        .find(|m| m.name.as_deref() == Some(configured) || m.model.as_deref() == Some(configured))
+    {
         return Some(m);
     }
     // prefix/contains fallback (tags like :latest)
@@ -330,11 +330,12 @@ struct ChatResponseMessage {
 /// Translate a page: build messages -> chat (format=schema) -> validate.
 /// On validation failure retry once with corrective message and temperature 0.1.
 /// Returns `LlmError::Validation` after the second failure.
-pub async fn translate_page(client: &OllamaClient, input: &PageInput) -> Result<TranslateOutcome, LlmError> {
+pub async fn translate_page(
+    client: &OllamaClient,
+    input: &PageInput,
+) -> Result<TranslateOutcome, LlmError> {
     let mut messages = build_messages(input);
     let format = Some(translation_json_schema());
-    let expected_ids: Vec<i64> = input.regions.iter().map(|r| r.id).collect();
-    let _ = &expected_ids;
 
     // Attempt 1
     let opts1 = ChatOptions {
@@ -404,14 +405,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalize_url() {
-        assert_eq!(normalize_base_url("localhost:11434/"), "http://localhost:11434");
-        assert_eq!(normalize_base_url("http://127.0.0.1:11434"), "http://127.0.0.1:11434");
+    fn normalize_base_url_matches_core_rules() {
+        // Missing scheme and port -> add scheme and default port.
+        let c = OllamaClient::new("0.0.0.0", "m");
+        assert_eq!(c.config().base_url, "http://127.0.0.1:11434");
+        let c = OllamaClient::new("localhost", "m");
+        assert_eq!(c.config().base_url, "http://localhost:11434");
+        // Existing scheme/port is preserved.
+        let c = OllamaClient::new("http://127.0.0.1:11434", "m");
+        assert_eq!(c.config().base_url, "http://127.0.0.1:11434");
+        // No port -> default port appended.
+        let c = OllamaClient::new("https://ollama.example", "m");
+        assert_eq!(c.config().base_url, "https://ollama.example:11434");
+        // Wildcard bind address with explicit port.
+        let c = OllamaClient::new("0.0.0.0:11434", "m");
+        assert_eq!(c.config().base_url, "http://127.0.0.1:11434");
     }
 
     #[test]
     fn derive_processor_pct() {
-        assert_eq!(derive_processor(Some(50), Some(100)), Some("50% GPU".to_string()));
+        assert_eq!(
+            derive_processor(Some(50), Some(100)),
+            Some("50% GPU".to_string())
+        );
         assert_eq!(derive_processor(None, Some(100)), None);
     }
 }

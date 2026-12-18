@@ -30,7 +30,9 @@ impl std::fmt::Display for ValidationIssue {
             ValidationIssue::ChineseMix { id, text } => {
                 write!(f, "chinese/hanja mix in id {id}: {text}")
             }
-            ValidationIssue::TooLong { id, len } => write!(f, "translation too long for id {id}: {len} chars"),
+            ValidationIssue::TooLong { id, len } => {
+                write!(f, "translation too long for id {id}: {len} chars")
+            }
             ValidationIssue::RefusalOrExplanation { id, text } => {
                 write!(f, "refusal/explanation for id {id}: {text}")
             }
@@ -48,13 +50,19 @@ struct TranslationResponse {
 /// On success returns translations sorted in `expected_ids` order.
 /// Length rule uses the contract floor (`> 80 chars`) when JP length is unknown.
 /// For JP-aware length checks use [`validate_response_for_input`].
-pub fn validate_response(content: &str, expected_ids: &[i64]) -> Result<Vec<Translation>, Vec<ValidationIssue>> {
+pub fn validate_response(
+    content: &str,
+    expected_ids: &[i64],
+) -> Result<Vec<Translation>, Vec<ValidationIssue>> {
     let empty: std::collections::BTreeMap<i64, String> = std::collections::BTreeMap::new();
     validate_response_inner(content, expected_ids, &empty, false)
 }
 
 /// Parse and validate a model response using per-region JP text for length checks.
-pub fn validate_response_for_input(content: &str, input: &crate::PageInput) -> Result<Vec<Translation>, Vec<ValidationIssue>> {
+pub fn validate_response_for_input(
+    content: &str,
+    input: &crate::PageInput,
+) -> Result<Vec<Translation>, Vec<ValidationIssue>> {
     let mut jp_by_id: std::collections::BTreeMap<i64, String> = std::collections::BTreeMap::new();
     for r in &input.regions {
         jp_by_id.insert(r.id, r.jp.clone());
@@ -75,9 +83,8 @@ fn validate_response_inner(
         )]
     })?;
 
-    let parsed: TranslationResponse = serde_json::from_str(json_str).map_err(|e| {
-        vec![ValidationIssue::InvalidJson(e.to_string())]
-    })?;
+    let parsed: TranslationResponse = serde_json::from_str(json_str)
+        .map_err(|e| vec![ValidationIssue::InvalidJson(e.to_string())])?;
 
     let mut issues: Vec<ValidationIssue> = Vec::new();
     let mut seen: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
@@ -112,10 +119,16 @@ fn validate_response_inner(
                 continue;
             }
             if has_japanese_kana(&ko) {
-                issues.push(ValidationIssue::JapaneseRemains { id: *id, text: ko.clone() });
+                issues.push(ValidationIssue::JapaneseRemains {
+                    id: *id,
+                    text: ko.clone(),
+                });
             }
             if has_chinese_mix(&ko) {
-                issues.push(ValidationIssue::ChineseMix { id: *id, text: ko.clone() });
+                issues.push(ValidationIssue::ChineseMix {
+                    id: *id,
+                    text: ko.clone(),
+                });
             }
             let jp_for_limit = if jp_aware {
                 jp_by_id.get(id).map(String::as_str).unwrap_or(" ")
@@ -126,7 +139,10 @@ fn validate_response_inner(
                 issues.push(issue);
             }
             if is_refusal_or_explanation(&ko) {
-                issues.push(ValidationIssue::RefusalOrExplanation { id: *id, text: ko.clone() });
+                issues.push(ValidationIssue::RefusalOrExplanation {
+                    id: *id,
+                    text: ko.clone(),
+                });
             }
         }
     }
@@ -144,7 +160,10 @@ fn validate_response_inner(
     let mut out: Vec<Translation> = Vec::with_capacity(expected_ids.len());
     for id in expected_ids {
         if let Some(ko_raw) = by_id.get(id) {
-            out.push(Translation { id: *id, ko: ko_raw.trim().to_string() });
+            out.push(Translation {
+                id: *id,
+                ko: ko_raw.trim().to_string(),
+            });
         }
     }
     Ok(out)
@@ -174,7 +193,10 @@ fn extract_json(content: &str) -> Option<&str> {
     if let Some(rest) = trimmed.strip_prefix("```") {
         // allow ```json or ```JSON or ```
         let rest = rest.trim_start_matches(|c: char| c != '\n' && c != '\r');
-        let rest = rest.strip_prefix("\r\n").or_else(|| rest.strip_prefix('\n')).unwrap_or(rest);
+        let rest = rest
+            .strip_prefix("\r\n")
+            .or_else(|| rest.strip_prefix('\n'))
+            .unwrap_or(rest);
         // find closing fence
         if let Some(end) = rest.rfind("```") {
             let inner = rest[..end].trim();
@@ -252,20 +274,32 @@ fn has_chinese_mix(s: &str) -> bool {
     if hangul == 0 {
         return true;
     }
-    // hanja > hangul * 25%
-    hanja * 100 > hangul * 25
+    // Contract: hanja count > 0 and hanja count >= 25% of hangul count.
+    hanja * 100 >= hangul * 25
 }
 
 fn is_refusal_or_explanation(s: &str) -> bool {
     let trimmed = s.trim();
-    let lower = trimmed.to_lowercase();
+    if is_explanation_start(trimmed) {
+        return true;
+    }
+    // A newline alone does not make a translation an explanation.
+    // Only lines that look like explanations do.
+    for line in trimmed.split('\n') {
+        if is_explanation_start(line.trim()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_explanation_start(t: &str) -> bool {
+    let lower = t.to_lowercase();
     let prefixes = [
         "번역:",
         "번역 :",
         "translation:",
         "translation :",
-        "설명:",
-        "설명 :",
         "해설:",
         "해설 :",
         "다음은",
@@ -278,18 +312,13 @@ fn is_refusal_or_explanation(s: &str) -> bool {
     if prefixes.iter().any(|p| lower.starts_with(p)) {
         return true;
     }
-    // Contains newline indicating multi-line explanation/commentary
-    if trimmed.contains('\n') {
-        return true;
-    }
-    false
+    // Korean explanation sentences such as "설명입니다".
+    t.starts_with("설명") || t.starts_with("설명은")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn ids(v: &[i64]) -> Vec<i64> { v.to_vec() }
 
     #[test]
     fn extract_plain_json() {
@@ -300,7 +329,10 @@ mod tests {
     #[test]
     fn extract_fenced_json() {
         let c = "```json\n{\"translations\":[{\"id\":0,\"ko\":\"안녕\"}]}\n```";
-        assert_eq!(extract_json(c), Some("{\"translations\":[{\"id\":0,\"ko\":\"안녕\"}]}"));
+        assert_eq!(
+            extract_json(c),
+            Some("{\"translations\":[{\"id\":0,\"ko\":\"안녕\"}]}")
+        );
     }
 
     #[test]
@@ -320,11 +352,76 @@ mod tests {
     fn detect_chinese_mix() {
         // pure hanja, no hangul -> mix
         assert!(has_chinese_mix("你好世界"));
-        // mostly hangul with a little? 1 hanja vs 4 hangul = 25% not greater
-        assert!(!has_chinese_mix("안녕하세你"));
-        // 2 hanja vs 4 hangul = 50% > 25%
+        // 1 hanja vs 4 hangul = exactly 25% -> contract "25% 이상" -> mix
+        assert!(has_chinese_mix("안녕하세你"));
+        // 2 hanja vs 4 hangul = 50% -> mix
         assert!(has_chinese_mix("안녕하세你好"));
         // all hangul
         assert!(!has_chinese_mix("안녕하세요"));
+    }
+
+    #[test]
+    fn detect_chinese_mix_below_25_percent_is_not_mix() {
+        // 1 hanja vs 5 hangul = 20% < 25%
+        assert!(!has_chinese_mix("안녕하세요你"));
+    }
+
+    #[test]
+    fn is_refusal_or_explanation_allows_legit_multiline() {
+        // A newline alone does not make a translation an explanation.
+        assert!(!is_refusal_or_explanation("안녕.\n좋은 아침이야."));
+        assert!(!is_refusal_or_explanation("안녕하세요"));
+    }
+
+    #[test]
+    fn is_refusal_or_explanation_rejects_multiline_explanation() {
+        assert!(is_refusal_or_explanation("도망쳐\n설명입니다"));
+        assert!(is_refusal_or_explanation("도망쳐\n설명: 이전 응답은 설명입니다"));
+    }
+
+    #[test]
+    fn validate_accepts_multiline_translation_without_explanation() {
+        let content = r#"{"translations":[{"id":0,"ko":"안녕.\n좋은 아침이야."}]}"#;
+        let got = validate_response(content, &[0]);
+        assert!(got.is_ok(), "multiline translation without explanation should pass: {:?}", got.err());
+    }
+
+    #[test]
+    fn validate_response_for_input_accepts_multiline_translation_without_explanation() {
+        let input = crate::PageInput {
+            regions: vec![crate::RegionInput {
+                id: 0,
+                jp: "こんにちは".to_string(),
+                class: "speech".to_string(),
+            }],
+            glossary: Vec::new(),
+            previous: Vec::new(),
+        };
+        let content = r#"{"translations":[{"id":0,"ko":"안녕.\n좋은 아침이야."}]}"#;
+        let got = validate_response_for_input(content, &input);
+        assert!(
+            got.is_ok(),
+            "multiline translation without explanation should pass: {:?}",
+            got.err()
+        );
+    }
+
+    #[test]
+    fn validate_rejects_multiline_explanatory_translation() {
+        let content = r#"{"translations":[{"id":0,"ko":"도망쳐\n설명입니다"}]}"#;
+        let err = validate_response(content, &[0]).unwrap_err();
+        assert!(err
+            .iter()
+            .any(|e| matches!(e, ValidationIssue::RefusalOrExplanation { .. })));
+    }
+
+    #[test]
+    fn validate_flags_exact_threshold_chinese_mix() {
+        // 1 hanja vs 4 hangul = exactly 25% -> contract "25% 이상" -> ChineseMix
+        let content = r#"{"translations":[{"id":0,"ko":"안녕하세你"}]}"#;
+        let err = validate_response(content, &[0]).unwrap_err();
+        assert!(err
+            .iter()
+            .any(|e| matches!(e, ValidationIssue::ChineseMix { .. })));
     }
 }

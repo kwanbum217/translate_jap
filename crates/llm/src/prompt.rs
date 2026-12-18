@@ -142,12 +142,15 @@ pub fn match_glossary(glossary: &[GlossaryItem], texts: &[String]) -> Vec<Glossa
         }
     };
 
-    let mut matched: std::collections::BTreeMap<String, GlossaryItem> = std::collections::BTreeMap::new();
+    let mut matched: std::collections::BTreeMap<String, GlossaryItem> =
+        std::collections::BTreeMap::new();
     for text in texts {
         for mat in ac.find_iter(text) {
             let idx = mat.pattern().as_usize();
             if let Some(item) = glossary.get(idx) {
-                matched.entry(item.src.clone()).or_insert_with(|| item.clone());
+                matched
+                    .entry(item.src.clone())
+                    .or_insert_with(|| item.clone());
             }
         }
     }
@@ -155,13 +158,16 @@ pub fn match_glossary(glossary: &[GlossaryItem], texts: &[String]) -> Vec<Glossa
 }
 
 fn match_glossary_fallback(glossary: &[GlossaryItem], texts: &[String]) -> Vec<GlossaryItem> {
-    let mut matched: std::collections::BTreeMap<String, GlossaryItem> = std::collections::BTreeMap::new();
+    let mut matched: std::collections::BTreeMap<String, GlossaryItem> =
+        std::collections::BTreeMap::new();
     for item in glossary {
         if item.src.is_empty() {
             continue;
         }
         if texts.iter().any(|t| t.contains(&item.src)) {
-            matched.entry(item.src.clone()).or_insert_with(|| item.clone());
+            matched
+                .entry(item.src.clone())
+                .or_insert_with(|| item.clone());
         }
     }
     matched.into_values().collect()
@@ -198,7 +204,13 @@ pub fn cache_key(model: &str, input: &PageInput) -> String {
     let prompt_hash = translate_jap_core::sha256_hex_str(system_prompt());
     let prompt_version = format!("{}:{}", PROMPT_VERSION, prompt_hash);
 
-    translate_jap_core::translation_cache_key(model, &prompt_version, &glossary_hash, &context_hash, &jp_joined)
+    translate_jap_core::translation_cache_key(
+        model,
+        &prompt_version,
+        &glossary_hash,
+        &context_hash,
+        &jp_joined,
+    )
 }
 
 #[cfg(test)]
@@ -208,10 +220,21 @@ mod tests {
     fn sample_input() -> PageInput {
         PageInput {
             regions: vec![
-                RegionInput { id: 0, jp: "逃げろ！".into(), class: "speech".into() },
-                RegionInput { id: 1, jp: "ドキドキ".into(), class: "sfx".into() },
+                RegionInput {
+                    id: 0,
+                    jp: "逃げろ！".into(),
+                    class: "speech".into(),
+                },
+                RegionInput {
+                    id: 1,
+                    jp: "ドキドキ".into(),
+                    class: "sfx".into(),
+                },
             ],
-            glossary: vec![GlossaryItem { src: "山姫".into(), dst: "산히메".into() }],
+            glossary: vec![GlossaryItem {
+                src: "山姫".into(),
+                dst: "산히메".into(),
+            }],
             previous: vec!["이전 대사".into()],
         }
     }
@@ -236,7 +259,9 @@ mod tests {
         assert_eq!(a[0].content, b[0].content);
         assert_eq!(a[1].content, b[1].content);
         assert!(a[1].content.contains("[현재 페이지]"));
-        assert!(a[1].content.contains("위 항목을 id 그대로 한국어로 번역해 JSON으로만 응답하라."));
+        assert!(a[1]
+            .content
+            .contains("위 항목을 id 그대로 한국어로 번역해 JSON으로만 응답하라."));
     }
 
     #[test]
@@ -244,6 +269,9 @@ mod tests {
         let s = translation_json_schema();
         assert_eq!(s["type"], "object");
         assert_eq!(s["properties"]["translations"]["type"], "array");
-        assert_eq!(s["properties"]["translations"]["items"]["required"][0], "id");
+        assert_eq!(
+            s["properties"]["translations"]["items"]["required"][0],
+            "id"
+        );
     }
 }
