@@ -834,6 +834,8 @@ p {
   padding: 0;
   cursor: pointer;
   font-family: var(--font-text);
+  /* Region boxes stay clickable above their expanded hit areas. */
+  z-index: 1;
 }
 
 .region-box.selected {
@@ -843,6 +845,19 @@ p {
 
 .region-box:active {
   transform: scale(0.98);
+}
+
+/* Transparent expanded hit area for region overlays. The visual box
+   (the region-box button) is unchanged; this div only enlarges the
+   click/touch hit area to at least MIN_REGION_TOUCH_TARGET. */
+.region-hit {
+  position: absolute;
+  background: transparent;
+  /* Real CSS-pixel floor: the hit area is at least 44x44 px even when
+     the percent-derived box is smaller (DESIGN_SYSTEM 4장). */
+  min-width: 44px;
+  min-height: 44px;
+  z-index: 0;
 }
 
 .region-index {

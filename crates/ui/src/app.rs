@@ -81,6 +81,22 @@ fn bump_buster(sig: RwSignal<u64>) {
     sig.set(now_ms());
 }
 
+/// Map the viewer editor font-size field to PATCH `font_size`.
+///
+/// Save always edits this field: blank/whitespace → explicit JSON `null`
+/// (`Some(None)`), a valid number → that value, anything else → validation error.
+/// Outer `None` (omit the key) is for call sites that leave font_size unchanged.
+fn edit_font_size_for_patch(raw: &str) -> Result<Option<Option<f32>>, String> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return Ok(Some(None));
+    }
+    let v: f32 = t
+        .parse()
+        .map_err(|_| "폰트 크기가 숫자가 아닙니다".to_string())?;
+    Ok(Some(Some(v)))
+}
+
 /// Parse a 1-based page input into a 0-based idx (`None` when empty).
 fn parse_page_input(s: &str, label: &str) -> Result<Option<i32>, String> {
     let t = s.trim();
@@ -152,19 +168,77 @@ fn job_status_label(status: &str) -> &'static str {
     }
 }
 
+/// Minimum touch target size (px) for region overlay hit areas.
+/// `region_hit_box` expands the hit box to at least 44x44 in the same
+/// pixel units as the bbox mapping (original page pixels). The CSS
+/// `.region-hit` rule additionally enforces a 44x44 CSS-pixel floor in
+/// the rendered page frame.
+pub const MIN_REGION_TOUCH_TARGET: f32 = 44.0;
+
+/// CSS `left/top/width/height` (in %) for a pixel box
+/// (x1, y1, x2, y2).
+fn pixel_box_style(x1: f32, y1: f32, x2: f32, y2: f32, page_width: u32, page_height: u32) -> String {
+    let w = page_width.max(1) as f32;
+    let h = page_height.max(1) as f32;
+    let width = (x2 - x1).max(0.0);
+    let height = (y2 - y1).max(0.0);
+    format!(
+        "left:{:.3}%;top:{:.3}%;width:{:.3}%;height:{:.3}%",
+        x1 / w * 100.0,
+        y1 / h * 100.0,
+        width / w * 100.0,
+        height / h * 100.0,
+    )
+}
+
 /// CSS `left/top/width/height` (in %) for a region overlay box.
 /// Pixel coordinates come from the original page image; a zero page size
 /// is clamped to 1px so the result is always finite.
 fn region_box_style(bbox: &BBox, page_width: u32, page_height: u32) -> String {
-    let w = page_width.max(1) as f32;
-    let h = page_height.max(1) as f32;
-    format!(
-        "left:{:.3}%;top:{:.3}%;width:{:.3}%;height:{:.3}%",
-        bbox.x1 / w * 100.0,
-        bbox.y1 / h * 100.0,
-        bbox.width() / w * 100.0,
-        bbox.height() / h * 100.0,
-    )
+    pixel_box_style(bbox.x1, bbox.y1, bbox.x2, bbox.y2, page_width, page_height)
+}
+
+/// Compute the touch hit box for a region overlay in original page
+/// pixel coordinates. The visual box is preserved; when either dimension
+/// is smaller than [`MIN_REGION_TOUCH_TARGET`], the hit box is expanded
+/// by the shortfall split evenly around the visual box, so both
+/// dimensions are at least [`MIN_REGION_TOUCH_TARGET`].
+fn region_hit_box(bbox: &BBox) -> (f32, f32, f32, f32) {
+    let x1 = bbox.x1;
+    let y1 = bbox.y1;
+    let x2 = if bbox.x2 > x1 { bbox.x2 } else { x1 };
+    let y2 = if bbox.y2 > y1 { bbox.y2 } else { y1 };
+    let width = x2 - x1;
+    let height = y2 - y1;
+    if width >= MIN_REGION_TOUCH_TARGET && height >= MIN_REGION_TOUCH_TARGET {
+        return (x1, y1, x2, y2);
+    }
+    let dx = ((MIN_REGION_TOUCH_TARGET - width) / 2.0).max(0.0);
+    let dy = ((MIN_REGION_TOUCH_TARGET - height) / 2.0).max(0.0);
+    (x1 - dx, y1 - dy, x2 + dx, y2 + dy)
+}
+
+/// CSS `left/top/width/height` (in %) for a region overlay's touch hit
+/// area. The visual box (see [`region_box_style`]) is unchanged; the hit
+/// area is the visual box expanded to at least
+/// [`MIN_REGION_TOUCH_TARGET`] in both dimensions.
+fn region_hit_box_style(bbox: &BBox, page_width: u32, page_height: u32) -> String {
+    let (x1, y1, x2, y2) = region_hit_box(bbox);
+    pixel_box_style(x1, y1, x2, y2, page_width, page_height)
+}
+
+/// `aria-valuenow` for a progress bar: the percent, clamped to 0..=100.
+fn progress_aria_valuenow(percent: u32) -> u32 {
+    percent.min(100)
+}
+
+/// Current progress percent for a progress bar backed by an optional
+/// job snapshot (0 when no job is loaded).
+fn progress_percent_or_zero(job: Option<&Job>) -> u32 {
+    match job {
+        Some(j) => j.progress_percent(),
+        None => 0,
+    }
 }
 
 /// Case-insensitive glossary filter match. An empty/whitespace query
@@ -371,7 +445,14 @@ fn BookCard(book: Book, toast: Toast) -> impl IntoView {
                     <span class="caption">"진행률"</span>
                     <span class="caption num">{meta_line}</span>
                 </div>
-                <div class="progress-track">
+                <div
+                    class="progress-track"
+                    role="progressbar"
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                    aria-valuenow=move || progress_aria_valuenow(pct)
+                    aria-label="서재 진행률"
+                >
                     <div class="progress-fill" style=bar_style></div>
                 </div>
             </div>
@@ -947,13 +1028,20 @@ fn ProgressPanel(
                     </span>
                 </div>
                 <div class="stack mt-md">
-                    <div class="progress-track">
+                    <div
+                        class="progress-track"
+                        role="progressbar"
+                        aria-valuemin="0"
+                        aria-valuemax="100"
+                        aria-valuenow=move || progress_percent_or_zero(job.get().as_ref())
+                        aria-label="작업 진행률"
+                    >
                         <div
                             class="progress-fill"
                             style=move || {
                                 format!(
                                     "width:{}%",
-                                    job.get().map(|j| j.progress_percent()).unwrap_or(0)
+                                    progress_percent_or_zero(job.get().as_ref())
                                 )
                             }
                         ></div>
@@ -1408,25 +1496,41 @@ fn ViewerPage(
                                                     .unwrap_or((0, 0));
                                                 let style =
                                                     region_box_style(&region.bbox, w, h);
+                                                // Transparent expanded hit area: the
+                                                // visual box (style above) is unchanged,
+                                                // but the hit area is at least
+                                                // MIN_REGION_TOUCH_TARGET in both dims.
+                                                let hit_style =
+                                                    region_hit_box_style(&region.bbox, w, h);
                                                 let rid = region.id.clone();
                                                 let rid_click = region.id.clone();
+                                                let rid_click_hit = region.id.clone();
                                                 let label = (region.idx + 1).to_string();
                                                 view! {
-                                                    <button
-                                                        type="button"
-                                                        class="region-box"
-                                                        class:selected=move || {
-                                                            selected_region.get().as_deref()
-                                                                == Some(rid.as_str())
-                                                        }
-                                                        style=style
-                                                        aria-label=format!("영역 {}", region.idx + 1)
-                                                        on:click=move |_| {
-                                                            selected_region.set(Some(rid_click.clone()));
-                                                        }
-                                                    >
-                                                        <span class="region-index">{label}</span>
-                                                    </button>
+                                                    <>
+                                                        <button
+                                                            type="button"
+                                                            class="region-box"
+                                                            class:selected=move || {
+                                                                selected_region.get().as_deref()
+                                                                    == Some(rid.as_str())
+                                                            }
+                                                            style=style
+                                                            aria-label=format!("영역 {}", region.idx + 1)
+                                                            on:click=move |_| {
+                                                                selected_region.set(Some(rid_click.clone()));
+                                                            }
+                                                        >
+                                                            <span class="region-index">{label}</span>
+                                                        </button>
+                                                        <div
+                                                            class="region-hit"
+                                                            style=hit_style
+                                                            on:click=move |_| {
+                                                                selected_region.set(Some(rid_click_hit.clone()));
+                                                            }
+                                                        ></div>
+                                                    </>
                                                 }
                                             }
                                         />
@@ -1617,22 +1721,16 @@ fn ViewerPage(
                                                     on:click=move |_| {
                                                         let Some(pd) = page_detail.get() else { return };
                                                         let Some(rid) = selected_region.get() else { return };
-                                                        let font_raw = edit_font.get();
-                                                        let font_trim = font_raw.trim().to_string();
-                                                        let font_size = if font_trim.is_empty() {
-                                                            None
-                                                        } else {
-                                                            match font_trim.parse::<f32>() {
-                                                                Ok(v) => Some(v),
-                                                                Err(_) => {
-                                                                    set_error(
-                                                                        toast,
-                                                                        "폰트 크기가 숫자가 아닙니다",
-                                                                    );
+                                                        let font_size =
+                                                            match edit_font_size_for_patch(
+                                                                &edit_font.get(),
+                                                            ) {
+                                                                Ok(v) => v,
+                                                                Err(msg) => {
+                                                                    set_error(toast, msg);
                                                                     return;
                                                                 }
-                                                            }
-                                                        };
+                                                            };
                                                         let ko = edit_ko.get();
                                                         let pid = pd.page.id.clone();
                                                         busy.set(true);
@@ -2134,6 +2232,36 @@ mod tests {
     }
 
     #[test]
+    fn edit_font_size_blank_and_whitespace_mean_explicit_null() {
+        assert_eq!(edit_font_size_for_patch("").expect("empty"), Some(None));
+        assert_eq!(edit_font_size_for_patch("   ").expect("blank"), Some(None));
+        assert_eq!(edit_font_size_for_patch("\t\n").expect("ws"), Some(None));
+    }
+
+    #[test]
+    fn edit_font_size_parses_numeric_value() {
+        assert_eq!(edit_font_size_for_patch("32.5").expect("ok"), Some(Some(32.5)));
+        assert_eq!(edit_font_size_for_patch(" 40 ").expect("ok"), Some(Some(40.0)));
+    }
+
+    #[test]
+    fn edit_font_size_rejects_non_numeric() {
+        let err = edit_font_size_for_patch("abc").expect_err("must fail");
+        assert!(err.contains("숫자"), "got {err}");
+    }
+
+    #[test]
+    fn edit_font_size_patch_serializes_blank_as_json_null() {
+        let font_size = edit_font_size_for_patch("").expect("blank");
+        let req = PatchRegionRequest {
+            ko: Some("안녕".to_string()),
+            font_size,
+        };
+        let v = serde_json::to_value(&req).expect("serialize");
+        assert_eq!(v, serde_json::json!({"ko": "안녕", "font_size": null}));
+    }
+
+    #[test]
     fn parse_page_input_empty_means_none() {
         assert_eq!(parse_page_input("", "시작").expect("empty ok"), None);
         assert_eq!(parse_page_input("   ", "시작").expect("blank ok"), None);
@@ -2226,5 +2354,118 @@ mod tests {
         assert_eq!(lines.len(), 200);
         assert_eq!(lines[0], "l5");
         assert_eq!(lines[199], "l204");
+    }
+
+    // ---------- region hit target (min 44x44) ----------
+
+    #[test]
+    fn region_hit_box_expands_small_box_to_min_target() {
+        let bbox = BBox {
+            x1: 0.0,
+            y1: 0.0,
+            x2: 10.0,
+            y2: 10.0,
+        };
+        let (x1, y1, x2, y2) = region_hit_box(&bbox);
+        assert_eq!(x2 - x1, MIN_REGION_TOUCH_TARGET);
+        assert_eq!(y2 - y1, MIN_REGION_TOUCH_TARGET);
+        // Extra space is split evenly around the visual box.
+        assert_eq!(x1, -17.0);
+        assert_eq!(y1, -17.0);
+        assert_eq!(x2, 27.0);
+        assert_eq!(y2, 27.0);
+    }
+
+    #[test]
+    fn region_hit_box_keeps_box_that_already_meets_target() {
+        let bbox = BBox {
+            x1: 0.0,
+            y1: 0.0,
+            x2: 100.0,
+            y2: 100.0,
+        };
+        let (x1, y1, x2, y2) = region_hit_box(&bbox);
+        assert_eq!((x1, y1, x2, y2), (0.0, 0.0, 100.0, 100.0));
+    }
+
+    #[test]
+    fn region_hit_box_zero_bbox_expands_to_min_target() {
+        let bbox = BBox {
+            x1: 0.0,
+            y1: 0.0,
+            x2: 0.0,
+            y2: 0.0,
+        };
+        let (x1, y1, x2, y2) = region_hit_box(&bbox);
+        assert_eq!(x2 - x1, MIN_REGION_TOUCH_TARGET);
+        assert_eq!(y2 - y1, MIN_REGION_TOUCH_TARGET);
+        assert_eq!(x1, -22.0);
+        assert_eq!(y1, -22.0);
+    }
+
+    #[test]
+    fn region_hit_box_style_expands_area_in_percent() {
+        let bbox = BBox {
+            x1: 0.0,
+            y1: 0.0,
+            x2: 10.0,
+            y2: 10.0,
+        };
+        let style = region_hit_box_style(&bbox, 1000, 1000);
+        assert_eq!(
+            style,
+            "left:-1.700%;top:-1.700%;width:4.400%;height:4.400%"
+        );
+    }
+
+    #[test]
+    fn region_hit_box_style_matches_visual_when_target_already_met() {
+        let bbox = BBox {
+            x1: 100.0,
+            y1: 200.0,
+            x2: 300.0,
+            y2: 600.0,
+        };
+        let style = region_hit_box_style(&bbox, 1000, 2000);
+        assert_eq!(
+            style,
+            "left:10.000%;top:10.000%;width:20.000%;height:20.000%"
+        );
+    }
+
+    // ---------- progressbar ARIA ----------
+
+    fn job_for_percent(total: usize, done: usize, failed: usize) -> Job {
+        Job {
+            id: "j1".to_string(),
+            book_id: "b1".to_string(),
+            from_idx: 0,
+            to_idx: 0,
+            status: "running".to_string(),
+            created_at: 0,
+            total,
+            done,
+            failed,
+            current_page: None,
+            error: None,
+            finished_at: None,
+        }
+    }
+
+    #[test]
+    fn progress_aria_valuenow_clamps_to_max_100() {
+        assert_eq!(progress_aria_valuenow(0), 0);
+        assert_eq!(progress_aria_valuenow(37), 37);
+        assert_eq!(progress_aria_valuenow(100), 100);
+        assert_eq!(progress_aria_valuenow(250), 100);
+    }
+
+    #[test]
+    fn progress_percent_or_zero_uses_job_percent_or_zero() {
+        let j = job_for_percent(4, 1, 0);
+        assert_eq!(progress_percent_or_zero(Some(&j)), 25);
+        assert_eq!(progress_percent_or_zero(None), 0);
+        let empty = job_for_percent(0, 0, 0);
+        assert_eq!(progress_percent_or_zero(Some(&empty)), 0);
     }
 }

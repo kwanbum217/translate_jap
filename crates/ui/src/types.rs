@@ -324,7 +324,7 @@ pub struct PatchRegionRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ko: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub font_size: Option<f32>,
+    pub font_size: Option<Option<f32>>,
 }
 
 /// `POST /api/pages/{id}/retranslate` body.
@@ -517,11 +517,24 @@ mod tests {
     }
 
     #[test]
-    fn patch_region_request_skips_none_font_size() {
-        let req = PatchRegionRequest { ko: Some("안녕".to_string()), font_size: None };
+    fn patch_region_request_omits_unchanged_font_size() {
+        let req = PatchRegionRequest { ko: None, font_size: None };
         let v = serde_json::to_value(&req).expect("serialize");
-        assert_eq!(v["ko"], "안녕");
-        assert!(v.get("font_size").is_none(), "got {v}");
+        assert_eq!(v, serde_json::json!({}));
+    }
+
+    #[test]
+    fn patch_region_request_serializes_automatic_font_size_as_null() {
+        let req = PatchRegionRequest { ko: Some("안녕".to_string()), font_size: Some(None) };
+        let v = serde_json::to_value(&req).expect("serialize");
+        assert_eq!(v, serde_json::json!({"ko": "안녕", "font_size": null}));
+    }
+
+    #[test]
+    fn patch_region_request_serializes_numeric_font_size() {
+        let req = PatchRegionRequest { ko: None, font_size: Some(Some(32.5)) };
+        let v = serde_json::to_value(&req).expect("serialize");
+        assert_eq!(v, serde_json::json!({"font_size": 32.5}));
     }
 
     #[test]
