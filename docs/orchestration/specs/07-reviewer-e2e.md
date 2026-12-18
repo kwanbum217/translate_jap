@@ -29,6 +29,6 @@ You are **Reviewer-E2E** in an Orca orchestration. Workspace:
 7. **정리**: 띄운 서버/프로세스 종료, 임시 산출물은 `data/` 하위에만(커밋 대상 아님 — `docs/qa/` 의 요약/리포트/스크린샷만 보존).
 
 ## Output
-- `docs/reviews/e2e-qa.md`: 실행 명령/결과, 번역 품질 평가(페이지별 원문↔번역 표 샘플), 발견 이슈(심각도/파일·증상/재현), UI 디자인 체크리스트 결과, 성능 수치, 미해결 사항.
+- `docs/reviews/e2e-qa.md`: **대조 스냅샷(HEAD 해시 + 주요 파일 mtime + 작성 시각 KST)**, 실행 명령/결과, 번역 품질 평가(페이지별 원문↔번역 표 샘플), 발견 이슈(심각도/파일·증상/재현), UI 디자인 체크리스트 결과, 성능 수치, 미해결 사항.
 - `worker_done` 보고에 치명/높음 이슈, 산출물 경로, 성능 수치 요약.
 - 규칙: `docs/reviews/`, `docs/qa/`, `data/` 외 파일 수정 금지. git 명령 금지. rm 으로 다른 산출물 삭제 금지.

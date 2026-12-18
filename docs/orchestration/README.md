@@ -77,3 +77,8 @@
   - [`scripts/orca_metrics.py`](../../scripts/orca_metrics.py): Orca inbox JSON 타임라인/응답 지연/붙여넣기용 지표 행 출력(stdlib only).
   - `AGENTS.md` 9장에 등급·지표·섀도·공용 정책 규칙 추가, `specs/00-spec-template.md`에 `Change tier` + 지표 기록 항목 추가, `docs/README.md` 인덱스 등록.
   - 검토 결론: 지표·등급·공용 정책 파일은 이 규모에서 비용 대비 효과가 큼(단, 지표 기록은 1행으로 제한). 섀도 모드는 eval 세트가 실제 결함 사례로 채워져 있을 때만 이득 — 현재 E1~E7로 시작 가능하나 전면 자동 승인은 아직 이르다. 반복 지시는 이미 AGENTS/TDD_DISPATCH/템플릿/worker-mode 훅으로 이동됨.
+- 2026-12-18: **최적화 항목 전부 적용 완료(사용자 지시)**:
+  - 명세 `28/29/30/31/32`에 `Change tier` 기입(28·29 일상, 30·31 탐색, 32 핵심=사람 승인 필요).
+  - `docs/orchestration/shadow-log.md` 신규: S1(리뷰 리포트 스냅샷 일치)을 기존 리뷰 5건에 소급 평가(5/5 미명시, 실제 stale 1건=ml-review TP → 차단 대신 섀도 유지), S2(ML 다중 세션 E2E) TP 1건 관찰 중, S3 관찰 대기. 승격/롤백 로그 포함.
+  - `scripts/hooks/orca-worker-mode.ts` + `scripts/hooks/README.md`: 로컬 worker-mode 훅 패치를 저장소에 추적·동기화(`cp scripts/hooks/orca-worker-mode.ts ~/.pi/agent/extensions/`). `.orca/capsules` 없는 저장소에서 dirty-tree preflight가 완료 보고를 막지 않도록 하는 정책이 저장소에 보존됨.
+  - `TDD_DISPATCH.md` 상단에 등급/지표/섀도 문서 연결, `docs/README.md` 인덱스에 `shadow-log.md`/정책 훅 등록, `METRICS.md` 4.3에 적용 현황 기록.

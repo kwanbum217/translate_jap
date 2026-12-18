@@ -69,6 +69,15 @@
 | 워커 완료 수신 즉시 코디네이터가 1개씩 검증(배치 금지) | verification wait 감소 | 검증 명령/결과를 README 로그에 기록 |
 | 새 리뷰 규칙은 섀도 모드로 먼저 평가 (`REVIEW_SHADOW.md`) | 잘못된 리뷰 규칙으로 인한 재작업 방지 | eval 세트 합격 전에는 차단 규칙으로 승격 금지 |
 
+### 4.3 정책 적용 현황 (2026-12-18)
+
+- ✅ 단계별 대기 시간 측정: `scripts/orca_metrics.py` 추가·실행 확인(타임라인/응답 지연/붙여넣기 행 출력).
+- ✅ 속도·품질 쌍 기록: 이 문서 표 + `AGENTS.md` 9장 규칙.
+- ✅ 변경 등급: `APPROVAL_TIERS.md` + 명세 `28/29/30/31/32`에 `Change tier` 기입 완료, 템플릿에 항목 추가.
+- ✅ 섀도 모드: `REVIEW_SHADOW.md` + `shadow-log.md`에 S1(리뷰 5건 소급, 실제 stale 1건=TP), S2(ML 다중 세션 E2E, TP 1건), S3(관찰 대기) 기록.
+- ✅ 공용 정책 파일/훅: `AGENTS.md`, `TDD_DISPATCH.md`, 템플릿, `docs/README.md`, 저장소 추적 훅 사본 `scripts/hooks/orca-worker-mode.ts`(+설치 안내).
+- 다음 작업부터 이 표에 실제 행을 채운다(특히 `32-builder-ml-coreml-fix` 완료 시 t0/t3/t4와 first-pass 여부).
+
 ## 5. 표 템플릿 (복사용)
 
 | 작업 / dispatch | 모델 | tier | t0 | t3 | Lead | 검증 종료 t4 | First-pass? | Rework 수 | Escaped defect | 테스트 증감 | 비고 |

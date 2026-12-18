@@ -1,5 +1,8 @@
 # Worker: Reviewer-E2E-Backend — 실제 모델/샘플 파이프라인 검증 (읽기 전용 소스)
 
+## Change tier
+- **탐색**: 제품 코드는 수정하지 않고 실제 모델/API E2E 검증 결과를 `docs/reviews/`·`docs/qa/`·`data/`에만 기록한다. 머지 대상은 리포트/증빙뿐.
+
 ## Mission
 실제 ONNX 모델, Ollama, 샘플 만화로 백엔드 파이프라인(ML→OCR→LLM→Render→Server/CLI)을 검증하고 품질/성능/문제를 리포트한다. **소스 코드는 수정하지 않는다.** UI 소스/빌드는 다른 빌더가 동시에 작업 중이므로 이번 과업에서는 제외하고(뒤따르는 UI E2E에서 별도 검증), 서버 API와 CLI까지만 검증한다.
 

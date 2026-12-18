@@ -3,6 +3,9 @@
 ## Mission
 `docs/reviews/ui-review.md`의 남은 P3 항목과 테스트 갭을 TDD로 보강한다. 기존 UI 기능/디자인을 유지하고 Apple Inspired 디자인 시스템(`docs/design/DESIGN_SYSTEM.md`)을 지킨다.
 
+## Change tier
+- **일상**: 계약 내부 UI 폴리시·접근성·API 계약 테스트 보강. TDD 증거 + 코디네이터 검증(`cargo test`/`trunk build`) + 리뷰어 판정으로 처리(사람 승인 불필요).
+
 ## Read first
 - `AGENTS.md`
 - `docs/architecture/CONTRACT.md` sections 0, 6.5, 7, 8

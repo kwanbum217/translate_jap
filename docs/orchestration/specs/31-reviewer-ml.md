@@ -1,5 +1,8 @@
 # Worker: Reviewer-ML — ML 크레이트 계약/TDD 정적 리뷰 (읽기 전용)
 
+## Change tier
+- **탐색**: 소스 수정 없는 정적 리뷰 리포트 작성. 머지 대상은 리포트뿐이며, 리포트가 현재 워크스페이스와 일치하는지(HEAD/파일 해시) 확인해야 한다.
+
 ## Mission
 `crates/ml/**`는 아직 독립 리뷰가 없었다. CONTRACT 4장, `docs/reference/MODELS.md`, TDD 기준으로 정적 리뷰하고 실행 가능한 결함/테스트 갭을 `docs/reviews/ml-review.md`에 보고한다. **소스 코드는 수정하지 않는다.**
 

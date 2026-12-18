@@ -1,5 +1,8 @@
 # Worker: Builder-ML 후속 — CoreML EP 추론 실패 해결 (TDD 필수)
 
+## Change tier
+- **핵심**: ONNX 실행 제공자(EP) 정책은 추론 안정성·성능에 직접 영향을 주는 ML 코어 변경. TDD 증거 + 코디네이터 검증 + 코드/E2E 리뷰에 더해 **사람 승인** 전에는 커밋하지 않는다. `changes` 목록과 Red→Green 근거, 실제 모델 1~3페이지 번역 결과를 첨부한다.
+
 ## Mission
 `docs/reviews/e2e-pipeline-qa.md` 5~8절에서 확인된 **치명적 결함**을 수정한다: macOS에서 CLI/서버가 `Detector`+`MangaOcr`+`Lama` 세 모델을 모두 적재한 뒤 `Detector::detect`를 실행하면 ONNX Runtime CoreML Execution Provider 오류(`Unable to compute the prediction using a neural network model ... error code: -1`)로 텍스트 페이지 추론이 실패한다. `probe`는 detector만 적재한 시점에 탐지가 성공하지만, CLI/서버는 세 모델을 모두 적재해 실패한다. `crates/ml`의 세션 생성/실행 제공자 설정을 수정해 안정적으로 추론되게 하고, 실제 모델로 재현·수정을 검증한다.
 

@@ -3,6 +3,9 @@
 ## Mission
 `docs/reviews/server-review.md`의 남은 Low/테스트 갭 중 코디네이터가 승인한 범위를 TDD로 마무리한다. 이미 완료된 High/Medium/Low-1/Low-3 수정(512MiB multipart, retranslate 상태 보존, hidden ancestor, shutdown cancel_all, inverted range swap)은 유지한다.
 
+## Change tier
+- **일상**: 계약 내부 회귀 테스트 보강(SSE 압축, multipart 경계, rerender/retranslate, export 등). TDD 증거 + 코디네이터 검증 + 리뷰어 판정으로 처리(사람 승인 불필요). 계약/스키마 변경이 필요하면 핵심으로 승격.
+
 ## Read first
 - `AGENTS.md`
 - `docs/architecture/CONTRACT.md` sections 0, 6.1–6.7

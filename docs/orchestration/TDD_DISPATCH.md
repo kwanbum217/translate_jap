@@ -2,6 +2,7 @@
 
 이 문서는 **코디네이터가 모든 워커(빌더·리뷰어)에게 작업을 지시하고 완료를 검수할 때 반드시 따르는 TDD 운영 규칙**이다.
 근거 문서: [`../guides/TDD.md`](../guides/TDD.md), [`../../AGENTS.md`](../../AGENTS.md) 4장·9장, [`../architecture/CONTRACT.md`](../architecture/CONTRACT.md) 0장 5~7항.
+함께 적용: 변경 등급/승인 [`APPROVAL_TIERS.md`](APPROVAL_TIERS.md), 속도·품질 지표 [`METRICS.md`](METRICS.md), 섀도 모드 [`REVIEW_SHADOW.md`](REVIEW_SHADOW.md). 명세에는 `Change tier`를 적고, 완료 시 지표 1행을 기록한다.
 
 ## 1. 코디네이터 불변 규칙
 

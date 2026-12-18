@@ -24,6 +24,7 @@ You are **Reviewer-Code** in an Orca orchestration. Workspace:
 
 ## Output
 - 리포트 파일: `docs/reviews/code-review.md` (한국어). 다음 형식:
+  - **대조 스냅샷**: 리뷰 기준 HEAD 커밋 해시(`git rev-parse --short HEAD`)와 주요 파일 mtime/해시, 작성 시각(KST)을 반드시 적는다. 스냅샷이 다른 리포트는 재리뷰 대상.
   - 요약(통과/주의/치명 개수)
   - 심각도별 발견 목록: `[치명|높음|중간|낮음] 파일:라인 — 문제 — 근거(CONTRACT/PLAN 항목) — 제안 수정`
   - TDD 체크리스트 결과 및 테스트 누락 목록
