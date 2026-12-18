@@ -1,7 +1,7 @@
 # Worker: Builder-Quality-Detector — 세로 말뭉치 병합 방지·중복 검출 제거 (TDD 필수)
 
 ## Change tier
-- **일상** (품질 개선, `crates/ml/src/postprocess.rs`): TDD 증거 + 코디네이터 검증 + 리뷰어 판정. (ML 추론 경로 자체 변경은 아님; 커밋은 코디네이터)
+- **일상** (품질 개선, `crates/ml/src/postprocess.rs`): TDD 증거 + 코디네이터 검증 + 후속 E2E 검증. (ML 추론 경로 자체 변경은 아님; 커밋은 코디네이터)
 
 ## Mission
 `docs/reviews/quality-bench.md` 품질 결함 2건을 없앤다.
@@ -31,7 +31,7 @@
    - 소유 범위: `crates/ml/src/postprocess.rs`만 수정한다. (`detector.rs`, 다른 크레이트, `docs/**` 수정 금지.)
 3. **검증**:
    - `cargo test -p translate-jap-ml` 전체 통과(현재 81개 + 신규). 가능하면 `cargo test -p translate-jap-server`도 실행(회귀 확인; 서버 코드 수정 금지).
-   - 실제 모델/네트워크 실행은 필수 아님(범위 밖). E2E 리뷰어가 실제 p1/p3 개선을 검증한다.
+   - 실제 모델/네트워크 실행은 필수 아님(범위 밖). 후속 E2E 검증 작업이 실제 p1/p3 개선을 확인한다.
    - 완료 보고에 테스트 매트릭스, 실행 명령, Red 실패 이름/메시지, 최종 통과/실패/무시 수, 변경 파일 목록, 미해결/가정을 포함해 `orca orchestration send --type worker_done`으로 제출.
 
 ## TDD 필수 규칙 (반드시 준수)
