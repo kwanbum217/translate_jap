@@ -38,11 +38,22 @@ TDD 원칙(`docs/guides/TDD.md`)에 따라 **CONTRACT/PLAN 요구사항별 테�
 | URL 정규화 / processor 파싱 | `client::tests::normalize_url`, `client::tests::derive_processor_pct` | ✅ |
 | 실제 Ollama 라이브 번역(3개 대사, `think:false`, 재시도 없음/attempts=1) | `contract_tests::live_translate_short_lines` (`--ignored`) — 실행 결과: `안녕!` / `도망쳐!` / `두근두근`, 81.5s | 🔵 통과 |
 
-## 3. ml (`translate-jap-ml`) — Builder-ML
+## 3. ml (`translate-jap-ml`) — Builder-ML ✅ (CoreML EP 수정 포함, 후속 리뷰 `33` 대기)
 
 | 요구사항 | 테스트 | 상태 |
 |---|---|---|
-| (빌더 보고 시 갱신) | | ⬜ |
+| ModelPaths 레이아웃/누락 보고(디렉터리 존재 시 OCR 파일 누락 포함) | `paths::tests::from_models_dir_layout`, `missing_reports_all_when_empty`, `missing_reports_ocr_files_when_dir_exists`, `missing_empty_when_all_present` | ✅ |
+| Detector 출력 디코딩/클래스·임계값/마스크 임계값 | `detector::tests::blk_parsing_maps_classes_and_filters_conf`, `blk_parsing_maps_narration`, `seg_threshold_applies` | ✅ |
+| group_and_order 병합/정렬/노이즈 경계/클래스 분리 | `postprocess::tests::group_and_order_empty_input`, `single_region_preserved`, `noise_boundary_12px`, `merges_overlapping_same_class`, `merges_stacked_lines`, `filters_noise`, `sorts_top_to_bottom_right_to_left`, `does_not_merge_different_classes` | ✅ |
+| IoU/NMS/dilate_mask 경계 | `postprocess::tests::iou_disjoint_is_zero`, `iou_identical_is_one`, `nms_empty_and_single`, `nms_prefers_higher_confidence`, `nms_suppresses_overlap_same_class`, `nms_keeps_different_classes`, `dilate_mask_expands_pixels`, `dilate_mask_radius_zero_is_identity`, `dilate_mask_all_zero_stays_zero` | ✅ |
+| MangaOcr 토큰 디코딩/풀 기본값 | `ocr::tests::decode_tokens_filters_specials`, `pool_size_default` | ✅ |
+| Lama 타일/가중치/경계 | `lama::tests::tile_starts_cover_range`, `tile_starts_small_image`, `reflect_index_stays_in_bounds`, `weights_center_is_one` | ✅ |
+| 공개 타입 `Send + Sync` | `tests::public_types_are_send_sync` | ✅ |
+| EP 정책: 기본 CPU, `TRANSLATE_JAP_ML_EP=cpu|coreml` 파싱/공백/잘못된 값 거부, 프로바이더 목록, `PreferCPU` 정책 | `execution::tests::parse_ep_selection_cpu`, `parse_ep_selection_coreml`, `parse_ep_selection_trims_surrounding_whitespace`, `parse_ep_selection_rejects_unknown_values`, `ep_selection_from_env_value_none_defaults_to_cpu`, `ep_selection_from_env_value_cpu`, `ep_selection_from_env_value_coreml`, `ep_selection_from_env_value_rejects_unknown`, `execution_providers_default_is_cpu_only`, `execution_providers_coreml_includes_coreml_and_cpu`, `auto_device_policy_is_prefer_cpu` | ✅ |
+| 세션 빌더 오류 경로(누락 모델/잘못된 EP 선택) | `tests::build_session_missing_path_returns_missing_model`, `tests::build_session_rejects_invalid_ep_selection` | ✅ |
+| 실제 모델 CoreML EP 재현/복구(세 모델 적재 후 detect+recognize) | `examples/coreml_repro.rs` → `detect ok: 2 regions`, `ocr first region: "それは"` (Red: CoreML EP `error code: -1`) | 🔵 통과 |
+| CLI 실제 번역 1페이지(CoreML 오류 0) | `translate-jap translate ... --from 1 --to 1` → `1 done, 0 failed`, EXIT=0, CoreML 로그 0건 | 🔵 통과 |
+| CLI 1~3페이지 깨끗한 E2E + 후속 리뷰 | Reviewer-CodeML `33-reviewer-ml-coreml-fix` (`ctx_29f662abdc80`) 실행 중 | ⬜ |
 
 ## 4. render (`translate-jap-render`) — Builder-Render ✅
 

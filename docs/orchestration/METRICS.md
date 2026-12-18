@@ -50,7 +50,7 @@
 | Reviewer-E2E-Backend (`ctx_b26b9bd80c9f`) | nemotron-3.5-super-vl:free | 11:40 | 11:59 | 20m | `worker_done` (outcome failed) | 리포트/QA 산출물 정상, 치명 결함 1건(CoreML) 발견 | 보고 preflight가 dirty tree로 차단 → failed로 기록됨 |
 | Builder-UI 후속 (`ctx_ba8d027a2625`) | recursive/flint-v1.1:free | 11:40 | 12:51 | 71m | `status` (우회) | `cargo test` 60 passed, `trunk build` OK → 완료 | Red 컴파일 실패 증거 포함, 1회 통과 |
 | Builder-Server 후속 (`ctx_f8c9a8339609`) | ~recursive/flint-latest:free | 11:41 | ~12:55(터미널만) | ~74m | **메시지 미전송** (terminal tail에만 보고) | `cargo test -p translate-jap-server` 59 passed → 완료 | 상태 메시지 누락으로 코디네이터가 터미널을 읽어야 했음(≈40m 감지 지연) |
-| Builder-ML CoreML 수정 (`ctx_3672911712b3`) | recursive/flint-v1.1:free | 12:00 | 진행 중(측정 시점 >100m) | 진행 중 | - | - | 실모델 재현/검증 포함 작업 |
+| Builder-ML CoreML 수정 (`ctx_3672911712b3`) | recursive/flint-v1.1:free | 12:00 | 13:54 (보완 13:58) | 114m | 14:00 | N (TDD 매트릭스/Red 증거 보완 1회) | 1 | 0 (리뷰 대기) | +13 (총 44) | 실모델 Red 재현→CPU EP/PreferCPU로 해결, CLI 1p Green; 종료 후 없는 로그 대기 루프 ~10m 소실 |
 | Reviewer-ML (`ctx_f559c3330091`) | nemotron-3-ultra-550b-a55b:free | 11:40 | 11:44(note) | 4m | `worker_done` | **리포트 부정확** (이미 수정된 Mutex/풀/타일 LaMa를 P0로 지적) | 정적 리뷰가 현재 워크스페이스와 불일치 → 재작성/폐기 필요 |
 
 ### 4.1 병목 판정 (데이터 기반)
@@ -76,7 +76,8 @@
 - ✅ 변경 등급: `APPROVAL_TIERS.md` + 명세 `28/29/30/31/32`에 `Change tier` 기입 완료, 템플릿에 항목 추가.
 - ✅ 섀도 모드: `REVIEW_SHADOW.md` + `shadow-log.md`에 S1(리뷰 5건 소급, 실제 stale 1건=TP), S2(ML 다중 세션 E2E, TP 1건), S3(관찰 대기) 기록.
 - ✅ 공용 정책 파일/훅: `AGENTS.md`, `TDD_DISPATCH.md`, 템플릿, `docs/README.md`, 저장소 추적 훅 사본 `scripts/hooks/orca-worker-mode.ts`(+설치 안내).
-- 다음 작업부터 이 표에 실제 행을 채운다(특히 `32-builder-ml-coreml-fix` 완료 시 t0/t3/t4와 first-pass 여부).
+- ✅ `32-builder-ml-coreml-fix` 완료 행 기록(위 표): t0 12:00 → t3 13:54 → t4 14:00, 보완 1회(N). 다음 작업(`33-reviewer-ml-coreml-fix`, dispatch `ctx_29f662abdc80`)부터 신규 자동 강제 훅·래퍼 적용.
+- ⚠️ ML 워커는 자동 강제 패치 이전에 시작된 세션이라 완료 보고에 테스트 매트릭스/Red 증거가 누락 → 코디네이터가 `TDD_DISPATCH.md` 표준 블록을 재첨부해 보완 보고를 받은 뒤 수락. 신규 워커는 pi 훅이 같은 누락을 전송 단계에서 차단한다.
 
 ## 5. 표 템플릿 (복사용)
 

@@ -82,3 +82,12 @@
   - `docs/orchestration/shadow-log.md` 신규: S1(리뷰 리포트 스냅샷 일치)을 기존 리뷰 5건에 소급 평가(5/5 미명시, 실제 stale 1건=ml-review TP → 차단 대신 섀도 유지), S2(ML 다중 세션 E2E) TP 1건 관찰 중, S3 관찰 대기. 승격/롤백 로그 포함.
   - `scripts/hooks/orca-worker-mode.ts` + `scripts/hooks/README.md`: 로컬 worker-mode 훅 패치를 저장소에 추적·동기화(`cp scripts/hooks/orca-worker-mode.ts ~/.pi/agent/extensions/`). `.orca/capsules` 없는 저장소에서 dirty-tree preflight가 완료 보고를 막지 않도록 하는 정책이 저장소에 보존됨.
   - `TDD_DISPATCH.md` 상단에 등급/지표/섀도 문서 연결, `docs/README.md` 인덱스에 `shadow-log.md`/정책 훅 등록, `METRICS.md` 4.3에 적용 현황 기록.
+- 2026-12-18 (자동 강제 장치 + 원격 반영):
+  - `git push origin main`으로 로컬 커밋 반영(`3b489fe..cb118d7`): 정책 문서(`60d1543`, `5735c9c`, `4225e4b`), 자동 강제(`5051989`), LLM/Render/Server/UI 완료분(`a02443c`, `38e7bef`, `511026d`, `cb118d7`).
+  - `.githooks/pre-commit`·`commit-msg`, `scripts/policy/check_policy.py`·`worker_start.py`·`install_hooks.sh`, pi worker-mode 저장소 모드(`scripts/hooks/orca-worker-mode.ts`) 추가·설치: 명세 정책 위반/테스트 없는 Rust 변경/사람 승인 없는 핵심 경로 커밋 차단, 워커 git 상태 변경·리뷰어 범위 밖 쓰기·증거 없는 완료 보고 차단, 보고 누락 시 넛지.
+- 2026-12-18: **Builder-ML CoreML 수정 완료·검수** (`ctx_3672911712b3`, flint-v1.1:free, 핵심 등급):
+  - 1차 `worker_done`(13:54)은 테스트 매트릭스/Red 증거 누락 → `TDD_DISPATCH` 표준 블록 재첨부로 보완 요청, 보완 보고(13:58) 수락.
+  - 변경: `crates/ml/Cargo.toml`(ort `coreml` feature), `src/execution.rs`(신규: `TRANSLATE_JAP_ML_EP=cpu|coreml`, 기본 CPU, `PreferCPU` auto device policy), `src/lib.rs`(`build_session`에 EP 정책 적용), `examples/coreml_repro.rs`(신규).
+  - Red: release `coreml_repro`에서 세 모델 적재 후 OCR recognize가 CoreML EP 오류(`Unable to compute the prediction ... error code: -1`)로 실패. Green: 같은 예제 `detect ok: 2 regions`, `ocr first region: "それは"`, CLI 1페이지 `1 done, 0 failed, EXIT=0`, CoreML 로그 0건.
+  - 코디네이터 독립 검증: `cargo test -p translate-jap-ml` 44 passed / 0 failed / 0 ignored, `./target/release/examples/coreml_repro` Green 확인. `docs/orchestration/METRICS.md` 행 기록 완료(first-pass N, rework 1).
+  - 후속: `docs/orchestration/specs/33-reviewer-ml-coreml-fix.md`를 `worker_start.py` 래퍼(정책 검증 통과)로 시작 — Reviewer-CodeML `ctx_29f662abdc80`(nemotron-3.5-super-vl:free), 코드/TDD 리뷰 + 깨끗한 CLI 1~3페이지 E2E. 완료 후 사용자 승인(`Human-Approved:`) 전까지 `crates/ml` 커밋 보류.
