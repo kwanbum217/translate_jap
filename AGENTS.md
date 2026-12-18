@@ -103,7 +103,7 @@ cd crates/ui && trunk build --release                          # UI → target/s
 
 - 실행 중: `http://localhost:11434`, 모델 `richardyoung/qwen4-35b-a3b-rebel-think-uncensored:IQ3_XXS` (27GB, `/api/ps` context 8192). 첫 요청은 모델 로드로 ~2분 걸릴 수 있어 서버 시작 시 백그라운드 `warmup()`.
 - 주의: 셸에 `OLLAMA_HOST=0.0.0.0`(바인드용, 포트 없음)이 있을 수 있음 → `AppConfig::from_env()` 의 `normalize_ollama_url` 이 스킴/`:11434`/`0.0.0.0→127.0.0.1` 보정하고 `OLLAMA_BASE_URL` 우선.
-- 주요 env: `TRANSLATE_JAP_DATA_DIR`(./data), `TRANSLATE_JAP_MODELS_DIR`({data}/models), `OLLAMA_BASE_URL`/`OLLAMA_HOST`, `OLLAMA_MODEL`, `TRANSLATE_JAP_HOST`(127.0.0.1), `TRANSLATE_JAP_PORT`(8787), `TRANSLATE_JAP_FONT`(assets/fonts/NotoSansKR-Variable.ttf), `TRANSLATE_JAP_UI_DIR`(target/site), `TRANSLATE_JAP_DETECTOR_CONF`(0.4), `TRANSLATE_JAP_DETECTOR_NMS`(0.5), `TRANSLATE_JAP_PIPELINE_WINDOW`(2), `TRANSLATE_JAP_NUM_CTX`(8192), `TRANSLATE_JAP_OCR_POOL`(4).
+- 주요 env: `TRANSLATE_JAP_DATA_DIR`(./data), `TRANSLATE_JAP_MODELS_DIR`({data}/models), `OLLAMA_BASE_URL`/`OLLAMA_HOST`, `OLLAMA_MODEL`, `TRANSLATE_JAP_HOST`(127.0.0.1), `TRANSLATE_JAP_PORT`(8787), `TRANSLATE_JAP_FONT`(assets/fonts/NotoSansKR-Variable.ttf), `TRANSLATE_JAP_UI_DIR`(target/site), `TRANSLATE_JAP_DETECTOR_CONF`(0.4), `TRANSLATE_JAP_DETECTOR_NMS`(0.5), `TRANSLATE_JAP_PIPELINE_WINDOW`(2), `TRANSLATE_JAP_NUM_CTX`(8192), `TRANSLATE_JAP_OCR_POOL`(4), `TRANSLATE_JAP_LAMA_MODE`(`coarse` 기본 | `windowed`), `TRANSLATE_JAP_LAMA_EP`(LaMa 전용 EP 오버라이드, 미설정 시 `TRANSLATE_JAP_ML_EP`/CPU).
 - 모델 다운로드/검증: `bash scripts/download_models.sh` (SHA-256 검증). 모델 파일/해시/I/O는 `docs/reference/MODELS.md`.
 - 테스트 샘플: `~/Downloads/山姫の実 好美 第3話/01.webp .. 36.webp` (1969×2880).
 

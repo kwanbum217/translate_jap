@@ -45,7 +45,9 @@
 
 - 입력: `image` — `f32[1,3,H,W]` RGB `[0,1]`; `mask` — `f32[1,1,H,W]` (`>0` 이면 인페인팅 대상, 값 1.0). 모델은 512×512 타일 기준.
 - 출력: `output` — `f32[1,3,H,W]` RGB `[0,1]`.
-- 권장 알고리즘(타일): 512 타일, 128 overlap(stride 384). 마스크가 하나도 없는 타일은 스킵. 가장자리는 reflect padding. 마스크 영역에만 raised-cosine 가중 블렌딩으로 합성(마스크 밖 원본 픽셀은 유지). 전체 페이지(예: 1969×2880)를 512 타일로 처리.
+- 기본 알고리즘(coarse): 페이지+마스크를 512×512(비율 유지 letterbox + reflect padding)로 다운스케일하고 마스크는 범위 커버(max-pool)로 축소 → LaMa 1회 추론 → 원본 크기로 업샘플 → 원본 마스크 픽셀만 합성(마스크 밖 원본 픽셀 완전 보존). 페이지당 ~1.1초(M4 Pro CPU), 기준선 40~84초 대비 ~36~75배.
+- 대안(windowed, `TRANSLATE_JAP_LAMA_MODE=windowed`): 512 타일/128 overlap + 마스크 클러스터(48px 컨텍스트) 타깃 창 계획/raised-cosine 블렌딩으로 고해상도 품질을 유지하되 페이지당 16~60초.
+- EP: 기본 CPU. `TRANSLATE_JAP_LAMA_EP`로 LaMa만 EP 오버라이드(미설정 시 `TRANSLATE_JAP_ML_EP` 폴백). CoreML은 이 환경에서 CPU보다 느리고 경고가 있어 비채택(실험 경로만 유지).
 - 단일 512 추론: `image`/`mask`를 타일 크기에 맞춰 NCHW 로 채우고 `output` 을 `*255` clamp 해 RGB 로 변환.
 
 ## 5. Ollama (텍스트 LLM)

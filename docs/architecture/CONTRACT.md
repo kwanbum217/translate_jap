@@ -164,9 +164,10 @@ pub async fn translate_page(client: &OllamaClient, input: &PageInput) -> Result<
 - user 메시지: `[용어집]`(매칭된 것만, 없으면 섹션 생략), `[이전 페이지 맥락]`(있으면 마지막 대사 몇 줄), `[현재 페이지]` JSON 배열 `[{"id":0,"class":"speech","jp":"..."}]`. 마지막에 "위 항목을 id 그대로 한국어로 번역해 JSON으로만 응답하라."
 - `format` = `{"type":"object","properties":{"translations":{"type":"array","items":{"type":"object","properties":{"id":{"type":"integer"},"ko":{"type":"string"}},"required":["id","ko"],"additionalProperties":false}}},"required":["translations"],"additionalProperties":false}`.
 - 검증:
-  - JSON 파싱: 앞뒤 공백/코드펜스(```json ... ```)만 허용, 그 외 설명 텍스트가 앞에 있으면 InvalidJson.
+  - JSON 파싱: 앞뒤 공백/코드펜스(```json ... ```) 및 모델이 설명 문장을 섞은 응답에서도 균형 잡힌 JSON 객체를 추출해 파싱한다(문자열/이스케이프 인식; `translations` 배열을 가진 객체 우선). JSON 객체가 전혀 없거나 스키마 불일치면 InvalidJson.
   - id 집합이 expected_ids 와 정확히 일치(누락/중복/추가 금지), 순서는 무관하나 반환은 expected_ids 순으로 정렬.
-  - `ko` 비어있지 않고, 앞뒤 공백 제거. 일본어 가나(히라가나/가타카나) 포함 시 JapaneseRemains.
+  - `ko` 비어있지 않고, 앞뒤 공백 제거. 음성 가나(히라가나 U+3041~3096, 가타카나 U+30A1~30FA, U+31F0~31FF, 반각 U+FF66~FF9D) 포함 시 JapaneseRemains. 일본어 블록 기호(`・` U+30FB, `ー` U+30FC, `♪`, `♡`, `…` 등 비음성 기호)는 오탐으로 보지 않는다.
+  - 재시도 교정 메시지에는 문제가 된 id/문제 문자·부분과 이슈별 구체 지시(가나→한국어 발음/의성어, 한자→한글만, JSON 객체 하나)를 포함한다.
   - 한자(CJK Unified Ideographs) 수 > 0 이고 한글 음절 수가 0 이거나, 한자 수 > 한글 음절 수의 25% 이상이면 ChineseMix. (한국어 한자어 표기 금지)
   - 길이: `ko.chars().count() > max(80, jp_chars * 6)` 이면 TooLong.
   - `번역:`/`Translation:`/`설명:` 등으로 시작하거나 `\n` 포함 설명조 문장이면 RefusalOrExplanation.
@@ -221,7 +222,9 @@ impl MangaOcr {
 pub struct Lama { ... } // Send + Sync (Mutex<Session>)
 impl Lama {
   pub fn load(model_path: &Path) -> Result<Self>;
-  /// 512 타일/128 overlap, reflect padding, 마스크 영역만 raised-cosine 블렌딩, 마스크 밖은 원본 유지.
+  /// 기본 모드 `coarse`: 페이지+마스크를 512x512(비율 유지 letterbox + reflect pad)로 다운스케일해 LaMa 1회 추론 후 원본 크기로 업샘플, 원본 마스크 픽셀만 합성(비마스크 픽셀 완전 보존).
+  /// `TRANSLATE_JAP_LAMA_MODE=windowed` 지정 시 기존 512 타일/128 overlap + 마스크 클러스터 타깃 창/raised-cosine 블렌딩 경로를 사용한다.
+  /// LaMa 전용 EP 오버라이드 `TRANSLATE_JAP_LAMA_EP`(미설정 시 `TRANSLATE_JAP_ML_EP` 폴백, 기본 CPU). Detector/OCR 기본 CPU 정책 불변.
   pub fn inpaint(&self, image: &RgbImage, mask: &GrayImage) -> Result<RgbImage>;
 }
 
@@ -230,7 +233,8 @@ pub fn dilate_mask(mask: &GrayImage, radius: u32) -> GrayImage;
 ```
 
 **검증 요구사항 (필수)**
-- `cargo test -p translate-jap-ml` (단위 테스트: `group_and_order` 합성 박스 병합/정렬, `dilate_mask`, `ModelPaths::missing`, NMS/후처리 순수 함수).
+- `cargo test -p translate-jap-ml` (단위 테스트: `group_and_order` 합성 박스 병합/정렬 — 세로 텍스트 인접 열은 병합 금지, 가로 텍스트 조각만 가로 병합, 고 IoU cross-class 중복 제거 —, `dilate_mask`, `ModelPaths::missing`, NMS/후처리 순수 함수, LaMa coarse/windowed 창/마스크 매핑, EP 선택).
+- 성능: LaMa coarse 1회 추론으로 페이지당 ~1.1초(기준선 40~84초). 품질 비교용 고해상도 경로는 `TRANSLATE_JAP_LAMA_MODE=windowed`로 선택 가능.
 - 실제 모델 E2E 예제 `examples/probe.rs`: 인자로 이미지 경로(기본 `$HOME/Downloads/山姫の実 好美 第3話/01.webp`)와 `--models-dir data/models` 를 받아
   1) Detector → 원 박스 수, group_and_order 결과 수/좌표, 마스크 저장(`data/debug/detect-mask.png`),
   2) 각 region 크롭 저장(`data/debug/region-XX.png`) + MangaOcr 결과 JSON(`data/debug/ocr.json`),
@@ -325,9 +329,10 @@ cache(k TEXT PRIMARY KEY, v TEXT NOT NULL, created_at INTEGER NOT NULL);
 3. **Regions upsert**: `NewRegion { idx, bbox, class, confidence }` 로 DB upsert. 기존 region id 유지 필요(편집 보존). `idx` 재할당(0..n-1).
 4. **OCR**: 각 region bbox 를 `bbox.pad(4.0, w, h)` 후 정수 크롭(경계 clamp). 캐시 키 `ocr_cache_key(image_sha, &bbox)` → 있으면 jp 재사용, 없으면 `MangaOcr::recognize` → 캐시. OCR은 region 병렬 처리(`spawn_blocking` + `rayon`/thread pool, `MangaOcr` 내부 풀 활용). 빈 문자열/공백만 → jp=None 처리하고 번역 대상에서 제외(또는 유지하되 번역 스킵). `ocr_ms`. 페이지 status `ocr_done`, `page.ocr` 이벤트(배치 실행 중이면).
 5. **Translate**: 번역 대상 regions (jp 비어있지 않은 것) → `PageInput { regions: [{id: region.idx, jp, class}], glossary: match_glossary(global+book scope, texts), previous: 이전 페이지(idx-1) regions 의 ko 마지막 최대 4줄(렌더된 텍스트만) }`. `llm::cache_key(model, &input)` → cache hit && !force 이면 사용. 아니면 `translate_page(&ollama, &input)` → cache 저장. 결과 ko 를 region.idx 로 매핑해 DB 저장. `translate_ms`. `cache_hit` bool. `page.translated` 이벤트.
-6. **Inpaint**: `clean_bg_cache_key(image_sha, mask_sha)` 로 `data/cache/clean/{key}.png` 확인. 없으면 `Lama::inpaint(&img, &mask)` (spawn_blocking) → 저장. 실패 시 fallback: 원본의 마스크 영역을 흰색(255)으로 채운 이미지로 계속 진행(경고 로그). `inpaint_ms`.
+6. **Inpaint (번역과 중첩 실행)**: `clean_bg_cache_key(image_sha, mask_sha)` 로 `data/cache/clean/{key}.png` 확인. 없으면 `Lama::inpaint(&img, &mask)` (spawn_blocking) → 저장. PNG 인코딩/파일 쓰기 등 블로킹 I/O는 spawn_blocking으로 오프로드한다. 실패 시 fallback: 원본의 마스크 영역을 흰색(255)으로 채운 이미지로 계속 진행(경고 로그). `inpaint_ms`. 5(Translate)와 6(Inpaint)은 OCR/영역 upsert 이후 **동시에 실행**하며 페이지 상태 전이(`translated`→`rendered`)와 이벤트 순서는 유지한다. `timings.translate_ms`/`inpaint_ms`는 각 단계의 개별 실제 작업 시간, `total_ms`는 벽시계 총합.
 7. **Typeset**: `RenderRegion` 목록 (ko 비어있지 않은 regions) → `render_page(&clean_bg, &regions, &RenderOptions{font_path: config.font_path, ..Default})`. 결과를 `encode_webp` → `books/{book_id}/translated/{idx:03}.webp`, `thumbnail(…,1280)` → `thumbs/{idx:03}.webp` 저장. DB page `status=rendered`, translated_path, thumb_path, error=NULL. render cache key 를 cache 테이블에 저장. `page.rendered` 이벤트. `typeset_ms`(렌더+저장). 총 `total_ms` 로그(info!).
 - **CLI 단일 페이지/배치와 API 작업은 동일한 `PageEngine`/`process_page` 를 사용**한다.
+- **실패 페이지 출력 폴백**: CLI 산출물은 `translated_path`가 없거나 파일이 없는 실패 페이지에 대해 원본 이미지를 WebP로 인코딩해 `{out}/pages/{idx+1:03}.webp`로 포함하고 CBZ/번역 문서에도 포함한다(페이지 수/순서 보존). DB `status='failed'`/`error`, `summary.failed`, exit code 2 계약은 변경하지 않는다.
 - **배치 함수** `translate_book(engine, book_id, from_idx, to_idx, opts, cancel, events: Option<EventSink>) -> Result<BatchSummary>`:
   - 대상 페이지를 idx 범위로 필터. `futures::stream::iter(...).map(...).buffered(config.pipeline_window /*2*/)` 로 페이지 N+1 준비(Detect/OCR)가 N의 LLM 대기와 겹치게 한다. LLM 호출은 별도 `Arc<tokio::sync::Semaphore>` (permits=1)로 감싸 **동시 in-flight 1** 보장(별도 함수 `translate_with_semaphore` 또는 PageEngine 내부 semaphore). `CancellationToken` 취소 시 남은 페이지 중단(현재 페이지 포함 가능).
   - 각 페이지 성공/실패마다 `JobEvent` emit(EventSink = `tokio::sync::broadcast::Sender<JobEvent>` 등), DB job 진행률(done/failed/current_page) 갱신.
