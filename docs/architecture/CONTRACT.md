@@ -173,7 +173,7 @@ pub async fn translate_page(client: &OllamaClient, input: &PageInput) -> Result<
   - 재시도 교정 메시지에는 문제가 된 id/문제 문자·부분과 이슈별 구체 지시(가나→한국어 발음/의성어, 한자→한글만, JSON 객체 하나)를 포함한다.
   - 한자(CJK Unified Ideographs)가 **1자 이상** 포함되면 ChineseMix. (한국어 한자어/중국어 표기 금지; 긴 문장 속 한자 단어도 거부)
   - ASCII 라틴 알파벳 단어(구두점/하이픈으로 분리된 연속 run)가 **4자 이상**이면 LatinRemains. (2~3자 `OK`, `TV`, `A1`(1자), 숫자/기호/한글은 허용; `exposed`, `kadar`, `together` 등 거부)
-  - 검증 전 `normalize_ko_text`: 일본식 중점 `・` 2개 이상→`…`, 1개→`·`; 한글 인접 장음 `ー` 제거(외 보존); 멱등.
+  - 검증 전 `normalize_ko_text`: 일본식 중점 `・` 2개 이상→`…`, 1개→`·`; 한글 인접 장음 `ー` 제거; 소형 가나(`っ/ッ/ぁぃぅぇぉゃゅょゎ/ァィゥェォャュョヮヵヶ`) 제거 및 연속 공백 정리(일반/반각 가나는 계속 거부); 멱등.
   - `NumberMismatch`: jp의 숫자 시퀀스(ASCII/전각→ASCII)가 ko에 같은 시퀀스 또는 **0~99 값의 한국어 수사**(고유어 하나/한/둘/두/셋/세/열/스물…·한자어 일/이/삼…/십이 등 값 일치)로 보존되면 통과. 값 불일치·숫자 누락·100 이상 수사 치환은 거부.
   - `GlossaryMismatch`: 매칭된 `PageInput.glossary`의 원문 src가 jp에 있는데 dst가 ko에 없으면 거부. `PROMPT_VERSION = "v4"`.
   - 길이: `ko.chars().count() > max(80, jp_chars * 6)` 이면 TooLong.
