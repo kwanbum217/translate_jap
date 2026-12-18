@@ -69,6 +69,11 @@ pub(crate) fn build_session_with_selection(
 mod tests {
     use super::*;
 
+    // Serialize tests that mutate or depend on process-wide environment variables
+    // (notably TRANSLATE_JAP_ML_EP / LAMA_EP) so parallel test threads cannot
+    // observe each other's temporary env values.
+    static ENV_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     struct EnvVarSetGuard {
         key: &'static str,
         previous: Option<String>,
@@ -101,12 +106,14 @@ mod tests {
 
     #[test]
     fn build_session_missing_path_returns_missing_model() {
+        let _env = ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let err = build_session(std::path::Path::new("/definitely/missing/model.onnx")).unwrap_err();
         assert!(matches!(err, MlError::MissingModel(_)));
     }
 
     #[test]
     fn build_session_rejects_invalid_ep_selection() {
+        let _env = ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Point the selection env var at an invalid value; build_session must
         // reject it with a clear MlError before touching any model file.
         // The RAII guard restores the previous value even if this test panics.
@@ -123,6 +130,7 @@ mod tests {
 
     #[test]
     fn env_var_set_guard_restores_unset_variable_on_drop() {
+        let _env = ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let key = "TRANSLATE_JAP_TEST_ENV_GUARD_UNSET";
         std::env::remove_var(key);
         {
@@ -134,6 +142,7 @@ mod tests {
 
     #[test]
     fn env_var_set_guard_restores_previous_value_on_drop() {
+        let _env = ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let key = "TRANSLATE_JAP_TEST_ENV_GUARD_PREV";
         std::env::set_var(key, "cpu");
         {
@@ -145,6 +154,7 @@ mod tests {
 
     #[test]
     fn build_session_for_lama_rejects_invalid_lama_ep() {
+        let _env = ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _guard = EnvVarSetGuard::set(execution::LAMA_EP_ENV_VAR, "bogus");
         let dir = std::env::temp_dir().join(format!("tj-ml-lama-ep-invalid-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
