@@ -329,6 +329,14 @@ mod tests {
         }
     }
 
+    fn det_conf(x1: f32, y1: f32, x2: f32, y2: f32, class: RegionClass, conf: f32) -> DetectedRegion {
+        DetectedRegion {
+            bbox: BBox::new(x1, y1, x2, y2),
+            confidence: conf,
+            class,
+        }
+    }
+
     #[test]
     fn dilate_mask_expands_pixels() {
         let mut m = GrayImage::new(5, 5);
@@ -411,5 +419,77 @@ mod tests {
         let b = det(100.0, 135.0, 200.0, 165.0, RegionClass::Narration);
         let out = group_and_order(vec![a, b], 1000, 1000);
         assert_eq!(out.len(), 2);
+    }
+
+    #[test]
+    fn group_and_order_empty_input() {
+        let out = group_and_order(vec![], 1000, 1000);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn group_and_order_single_region_preserved() {
+        let r = det(100.0, 200.0, 180.0, 260.0, RegionClass::Speech);
+        let out = group_and_order(vec![r], 800, 1200);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].bbox, BBox::new(100.0, 200.0, 180.0, 260.0));
+        assert_eq!(out[0].class, RegionClass::Speech);
+    }
+
+    #[test]
+    fn group_and_order_noise_boundary_12px() {
+        // min side exactly 12 should be kept; 11 should be dropped.
+        let keep = det(10.0, 10.0, 30.0, 22.0, RegionClass::Speech); // 20x12
+        let drop = det(10.0, 40.0, 30.0, 51.0, RegionClass::Speech); // 20x11
+        let out = group_and_order(vec![keep, drop], 1000, 1000);
+        assert_eq!(out.len(), 1);
+        assert!((out[0].bbox.y1 - 10.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn group_and_order_merges_overlapping_same_class() {
+        let a = det(100.0, 100.0, 200.0, 160.0, RegionClass::Speech);
+        let b = det(150.0, 120.0, 260.0, 180.0, RegionClass::Speech);
+        let out = group_and_order(vec![a, b], 1000, 1000);
+        assert_eq!(out.len(), 1);
+        assert!(out[0].bbox.x1 <= 100.0 + 1e-3);
+        assert!(out[0].bbox.x2 >= 260.0 - 1e-3);
+    }
+
+    #[test]
+    fn nms_empty_and_single() {
+        assert!(nms(vec![], 0.5).is_empty());
+        let one = det(0.0, 0.0, 10.0, 10.0, RegionClass::Speech);
+        let out = nms(vec![one.clone()], 0.5);
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn nms_prefers_higher_confidence() {
+        let low = det_conf(10.0, 10.0, 110.0, 60.0, RegionClass::Speech, 0.5);
+        let high = det_conf(12.0, 12.0, 112.0, 62.0, RegionClass::Speech, 0.95);
+        let out = nms(vec![low, high], 0.5);
+        assert_eq!(out.len(), 1);
+        assert!((out[0].confidence - 0.95).abs() < 1e-6);
+    }
+
+    #[test]
+    fn iou_disjoint_is_zero() {
+        let a = BBox::new(0.0, 0.0, 10.0, 10.0);
+        let b = BBox::new(20.0, 20.0, 30.0, 30.0);
+        assert_eq!(iou(&a, &b), 0.0);
+    }
+
+    #[test]
+    fn iou_identical_is_one() {
+        let a = BBox::new(0.0, 0.0, 10.0, 10.0);
+        assert!((iou(&a, &a) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn dilate_mask_all_zero_stays_zero() {
+        let m = GrayImage::new(10, 10);
+        let d = dilate_mask(&m, 3);
+        assert!(d.pixels().all(|p| p[0] == 0));
     }
 }

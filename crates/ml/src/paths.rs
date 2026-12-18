@@ -57,6 +57,7 @@ impl ModelPaths {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn from_models_dir_layout() {
@@ -76,5 +77,41 @@ mod tests {
         assert!(missing.iter().any(|x| x.ends_with("comic-text-detector.onnx")));
         assert!(missing.iter().any(|x| x.ends_with("manga-ocr")));
         assert!(missing.iter().any(|x| x.ends_with("lama-manga.onnx")));
+    }
+
+    #[test]
+    fn missing_reports_ocr_files_when_dir_exists() {
+        let tmp = std::env::temp_dir().join(format!("tj-ml-paths-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("manga-ocr")).unwrap();
+        fs::create_dir_all(tmp.join("comic-text-detector")).unwrap();
+        // detector and lama missing, ocr dir exists but files missing
+        let p = ModelPaths::from_models_dir(&tmp);
+        let missing = p.missing();
+        assert!(missing.iter().any(|x| x.ends_with("comic-text-detector.onnx")));
+        assert!(missing.iter().any(|x| x.ends_with("lama-manga.onnx")));
+        assert!(missing.iter().any(|x| x.ends_with("encoder_model.onnx")));
+        assert!(missing.iter().any(|x| x.ends_with("decoder_model.onnx")));
+        assert!(missing.iter().any(|x| x.ends_with("vocab.txt")));
+        // ocr dir itself should NOT be reported missing since it exists
+        assert!(!missing.iter().any(|x| x == &tmp.join("manga-ocr")));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn missing_empty_when_all_present() {
+        let tmp = std::env::temp_dir().join(format!("tj-ml-paths-ok-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("comic-text-detector")).unwrap();
+        fs::create_dir_all(tmp.join("manga-ocr")).unwrap();
+        fs::create_dir_all(tmp.join("lama")).unwrap();
+        fs::write(tmp.join("comic-text-detector/comic-text-detector.onnx"), b"x").unwrap();
+        fs::write(tmp.join("manga-ocr/encoder_model.onnx"), b"x").unwrap();
+        fs::write(tmp.join("manga-ocr/decoder_model.onnx"), b"x").unwrap();
+        fs::write(tmp.join("manga-ocr/vocab.txt"), b"x").unwrap();
+        fs::write(tmp.join("lama/lama-manga.onnx"), b"x").unwrap();
+        let p = ModelPaths::from_models_dir(&tmp);
+        assert!(p.missing().is_empty());
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

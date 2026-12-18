@@ -6,8 +6,8 @@ license.workspace = true
 
 [dependencies]
 translate-jap-core = { path = "../core" }
-ort = "=2.0.0-rc.15"
-ndarray = "0.16"
+ort = { version = "=2.0.0-rc.15", features = ["coreml"] }
+ndarray = "0.17"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 thiserror = "2"
 tracing = "0.1"
