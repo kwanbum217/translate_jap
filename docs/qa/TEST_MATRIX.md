@@ -114,5 +114,9 @@ TDD 원칙(`docs/guides/TDD.md`)에 따라 **CONTRACT/PLAN 요구사항별 테�
 | CLI health/models | `translate-jap health`, `translate-jap models` | ✅ (e2e-pipeline-qa: models/health OK) |
 | 샘플 1~3페이지 번역 산출물 | `translate-jap translate ~/Downloads/山姫の実 好美 第3話 --from 1 --to 3 --out data/outputs/e2e-post-coreml-20261218-140035` (+`--force` 1p) | ✅ 3 done/0 failed, CoreML 오류 0건, 산출물 완비, 실제 LLM 734ms/13111ms (`docs/qa/ml-coreml-fix-e2e.md`) |
 | 서버 API 스모크 | `serve --port 8799 --no-warmup` + `/api/health` | ✅ `status: ok`, models 3종 true, Ollama ok (`docs/qa/ml-coreml-fix-e2e.md`) |
-| 전체 36페이지 배치 + P50/P95 | 콜드 fresh data dir, `docs/reviews/optimization-e2e-review2.md` | ✅ 4.9× (290.6s), inpaint 30× 감소, inpaint P50 1.40s/P95 2.23s, translate P50 11.9s/P95 25.3s, 성공 31/실패 5, 출력 36/36 |
+| 전체 36페이지 배치 + P50/P95 | `docs/reviews/optimization-e2e-review5.md` (콜드/웜1/웜2, fresh data dir) | ✅ 콜드 205.42s (6.93×, 35/1p 간헐) / **웜1 24.02s (59.3×)** / **웜2 9.60s (148×, 캐시 히트 31/31)**; inpaint ~24× 감소; 한자 잔존 0; 36/36 출력 |
+| 같은 book 재실행 fast path | `translate_book_warm_run_fast_paths_every_rendered_page` (server lib) | ✅ 0.06s/36p, force/편집/파일누락/Failed 무효화 테스트 8종 |
+| 번역 캐시 키 안정성(웜 50×) | `cache_key_ignores_previous_but_prompt_still_carries_it` 등 llm lib/mock | ✅ previous 제외·PROMPT_VERSION v2; 웜 캐시 히트 31/31 |
+| 한자 검증 엄격성 | `detect_chinese_mix_any_hanja_is_mix`, `detect_chinese_mix_review4_residual_cases` 등 | ✅ 한자 1자 이상 거부; review4 잔존 6영역 소멸 |
+| OCR 정규화·기호 제외·tall split·마스크 스코프·렌더 fit | `normalize_ocr_text_*`, `symbol_only_ocr_text_is_not_translatable`, `split_tall_regions*`, `scope_mask_to_regions*`, layout 7종 | ✅ ml 102 / render 29 / server 98+ tests |
 | UI E2E + Apple 디자인 체크리스트 | serve + 브라우저 리뷰, `docs/reviews/` | ⬜ |
