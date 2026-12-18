@@ -1,0 +1,137 @@
+{
+  "title": "山姫の実 好美 第3話",
+  "source": "/Users/kwanbum/Downloads/山姫の実 好美 第3話",
+  "note": "OCR 입력 재사용 (spec 35 quality-bench translation.json). 엔진 B/C/D 비교용. jp 원문만 포함, ko 제외.",
+  "pages": [
+    {
+      "page_idx": 0,
+      "page_number": 1,
+      "original_file": "000.webp",
+      "regions": [
+        {"idx": 0, "class": "narration", "jp": "それは"},
+        {"idx": 1, "class": "speech", "jp": "それは"}
+      ]
+    },
+    {
+      "page_idx": 1,
+      "page_number": 2,
+      "original_file": "001.webp",
+      "regions": []
+    },
+    {
+      "page_idx": 2,
+      "page_number": 3,
+      "original_file": "002.webp",
+      "regions": [
+        {"idx": 0, "class": "narration", "jp": "それは、"},
+        {"idx": 1, "class": "narration", "jp": "ママ♪"},
+        {"idx": 2, "class": "narration", "jp": "俺は何度になってもこのないのかなところで無茶だったけど......はあれだけど.............はあれは"},
+        {"idx": 3, "class": "narration", "jp": "母はいつも隣に最近越して来た子どもたちの元へ通い続けている気がする..."},
+        {"idx": 4, "class": "narration", "jp": "誰の母親なんだかって..."},
+        {"idx": 5, "class": "narration", "jp": "・・・・・・・・"}
+      ]
+    },
+    {
+      "page_idx": 3,
+      "page_number": 4,
+      "original_file": "003.webp",
+      "regions": [
+        {"idx": 0, "class": "speech", "jp": "うーん......"},
+        {"idx": 1, "class": "speech", "jp": "要......っ"},
+        {"idx": 2, "class": "speech", "jp": "え...っ!?"},
+        {"idx": 3, "class": "speech", "jp": "ずっと..."},
+        {"idx": 4, "class": "speech", "jp": "...当たり前よね......"},
+        {"idx": 5, "class": "speech", "jp": "やっぱり変気にして変るんだわ..."}
+      ]
+    },
+    {
+      "page_idx": 4,
+      "page_number": 5,
+      "original_file": "004.webp",
+      "regions": [
+        {"idx": 0, "class": "speech", "jp": "今日も朝から......このよっと..."},
+        {"idx": 1, "class": "speech", "jp": "うんっ"},
+        {"idx": 2, "class": "speech", "jp": "舌出せ"},
+        {"idx": 3, "class": "speech", "jp": "んっ"},
+        {"idx": 4, "class": "speech", "jp": "ンっ"},
+        {"idx": 5, "class": "speech", "jp": "ふっ♡"},
+        {"idx": 6, "class": "speech", "jp": "........................"},
+        {"idx": 7, "class": "speech", "jp": "でも・・・っひとつ・・・だけ・・・・・・"},
+        {"idx": 8, "class": "speech", "jp": "うふぅうっ♡"},
+        {"idx": 9, "class": "speech", "jp": "え...?"},
+        {"idx": 10, "class": "speech", "jp": "あのね......なんとなくても、何でも聞いたんだったんだよね......"},
+        {"idx": 11, "class": "speech", "jp": "要......"}
+      ]
+    },
+    {
+      "page_idx": 5,
+      "page_number": 6,
+      "original_file": "005.webp",
+      "regions": [
+        {"idx": 0, "class": "speech", "jp": "............"},
+        {"idx": 1, "class": "speech", "jp": "しかし、"},
+        {"idx": 2, "class": "speech", "jp": "となり町の夏祭り...?"},
+        {"idx": 3, "class": "speech", "jp": "............っ"},
+        {"idx": 4, "class": "speech", "jp": "へえ・・・"},
+        {"idx": 5, "class": "speech", "jp": "...まーたやっかいなこと頼まれて..."},
+        {"idx": 6, "class": "speech", "jp": "まぁまぁ"}
+      ]
+    },
+    {
+      "page_idx": 6,
+      "page_number": 7,
+      "original_file": "006.webp",
+      "regions": [
+        {"idx": 0, "class": "speech", "jp": "それは、"},
+        {"idx": 1, "class": "speech", "jp": "い...いい...の...?"},
+        {"idx": 2, "class": "speech", "jp": "無理に行く必要なんてないんじゃないの...っ?"},
+        {"idx": 3, "class": "speech", "jp": "............っ"},
+        {"idx": 4, "class": "speech", "jp": "来ようか...な..."},
+        {"idx": 5, "class": "speech", "jp": "母さん...は......"},
+        {"idx": 6, "class": "speech", "jp": "えっ?"},
+        {"idx": 7, "class": "speech", "jp": "いいのもなにも..."},
+        {"idx": 8, "class": "speech", "jp": "連れてく気だったんでしょ......っ?"}
+      ]
+    },
+    {
+      "page_idx": 8,
+      "page_number": 9,
+      "original_file": "008.webp",
+      "regions": [
+        {"idx": 0, "class": "speech", "jp": "それじゃ...いってくるよ......誤魔化しを伝えて......ちゃんと"},
+        {"idx": 1, "class": "speech", "jp": "いってきます・・・"},
+        {"idx": 2, "class": "speech", "jp": "その場だけを......"},
+        {"idx": 3, "class": "speech", "jp": "........."},
+        {"idx": 4, "class": "speech", "jp": "取り繕って............"},
+        {"idx": 5, "class": "speech", "jp": "言わな...きゃ......"},
+        {"idx": 6, "class": "speech", "jp": "流されないように...ちゃんと..."},
+        {"idx": 7, "class": "speech", "jp": "しな...きゃ..."},
+        {"idx": 8, "class": "speech", "jp": "え・・・え・・・っ?"},
+        {"idx": 9, "class": "speech", "jp": "下...着...っ?"},
+        {"idx": 10, "class": "speech", "jp": "ホレホレ・・・っ♪"},
+        {"idx": 11, "class": "speech", "jp": "ウ...ウソっ"},
+        {"idx": 12, "class": "speech", "jp": "なに...これ..."},
+        {"idx": 13, "class": "speech", "jp": "いいから着んしゃい♪"},
+        {"idx": 14, "class": "speech", "jp": "ちょ...っと......っ"},
+        {"idx": 15, "class": "speech", "jp": "こんな・・・"},
+        {"idx": 16, "class": "speech", "jp": "格好...っ"}
+      ]
+    },
+    {
+      "page_idx": 9,
+      "page_number": 10,
+      "original_file": "009.webp",
+      "regions": [
+        {"idx": 0, "class": "speech", "jp": "お楽しみはこっちじゃ♪"},
+        {"idx": 1, "class": "speech", "jp": "...いつもの格好していても..."},
+        {"idx": 2, "class": "speech", "jp": "冷やかしで見ては回るがのお...っ♪"},
+        {"idx": 3, "class": "speech", "jp": "服の下に...あんなの着てたら..."},
+        {"idx": 4, "class": "speech", "jp": "やっぱり似合うので、心のように上から服を着るんじゃ......"},
+        {"idx": 5, "class": "speech", "jp": "誰も気がつかなくても..."},
+        {"idx": 6, "class": "speech", "jp": "しかし、"},
+        {"idx": 7, "class": "speech", "jp": "いくら...なんでも...っ"}
+      ]
+    }
+  ],
+  "coverage_note": "page_idx=7 (page 8, 007.webm)는 spec 35에서 LLM 번역 실패로 OCR 원문이 translation.json에 없음(미수록). 9페이지 67영역 사용."
+}

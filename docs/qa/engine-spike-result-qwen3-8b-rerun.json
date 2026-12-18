@@ -1,0 +1,879 @@
+{
+  "model": "qwen3:8b",
+  "system": "일본어 만화 대사를 한국어로 번역하라. 설명 없이 번역문만 출력하라. 한국어 자연스럽게.",
+  "runner": "engine-spike-run-qwen3-rerun.py (think/keep_alive top-level)",
+  "pages": [
+    {
+      "page_idx": 0,
+      "page_number": 1,
+      "original_file": "000.webp",
+      "regions": [
+        {
+          "idx": 0,
+          "class": "narration",
+          "jp": "それは",
+          "ko": "그것은",
+          "ok": true,
+          "elapsed_ms": 1125,
+          "error": null,
+          "eval_count": 4,
+          "load_duration_ms": 802,
+          "thinking_present": false
+        },
+        {
+          "idx": 1,
+          "class": "speech",
+          "jp": "それは",
+          "ko": "그것은",
+          "ok": true,
+          "elapsed_ms": 91,
+          "error": null,
+          "eval_count": 4,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        }
+      ]
+    },
+    {
+      "page_idx": 1,
+      "page_number": 2,
+      "original_file": "001.webp",
+      "regions": []
+    },
+    {
+      "page_idx": 2,
+      "page_number": 3,
+      "original_file": "002.webp",
+      "regions": [
+        {
+          "idx": 0,
+          "class": "narration",
+          "jp": "それは、",
+          "ko": "그것은,",
+          "ok": true,
+          "elapsed_ms": 319,
+          "error": null,
+          "eval_count": 5,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 1,
+          "class": "narration",
+          "jp": "ママ♪",
+          "ko": "마마♪",
+          "ok": true,
+          "elapsed_ms": 122,
+          "error": null,
+          "eval_count": 4,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 2,
+          "class": "narration",
+          "jp": "俺は何度になってもこのないのかなところで無茶だったけど......はあれだけど.............はあれは",
+          "ko": "나는 아무리 많이 해봤지만 이 없어도 괜찮다는 말을 했었는데... 그건 그렇고... 그건 그건",
+          "ok": true,
+          "elapsed_ms": 913,
+          "error": null,
+          "eval_count": 35,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 3,
+          "class": "narration",
+          "jp": "母はいつも隣に最近越して来た子どもたちの元へ通い続けている気がする...",
+          "ko": "어머니는 항상 최근 이사해 온 어린이들의 곁을 계속 찾아다니고 있는 듯하다...",
+          "ok": true,
+          "elapsed_ms": 769,
+          "error": null,
+          "eval_count": 29,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 4,
+          "class": "narration",
+          "jp": "誰の母親なんだかって...",
+          "ko": "누구의 엄마야?",
+          "ok": true,
+          "elapsed_ms": 269,
+          "error": null,
+          "eval_count": 9,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 5,
+          "class": "narration",
+          "jp": "・・・・・・・・",
+          "ko": "...................",
+          "ok": true,
+          "elapsed_ms": 101,
+          "error": null,
+          "eval_count": 3,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        }
+      ]
+    },
+    {
+      "page_idx": 3,
+      "page_number": 4,
+      "original_file": "003.webp",
+      "regions": [
+        {
+          "idx": 0,
+          "class": "speech",
+          "jp": "うーん......",
+          "ko": "음...",
+          "ok": true,
+          "elapsed_ms": 207,
+          "error": null,
+          "eval_count": 3,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 1,
+          "class": "speech",
+          "jp": "要......っ",
+          "ko": "야......!",
+          "ok": true,
+          "elapsed_ms": 164,
+          "error": null,
+          "eval_count": 4,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 2,
+          "class": "speech",
+          "jp": "え...っ!?",
+          "ko": "에...!?$",
+          "ok": true,
+          "elapsed_ms": 186,
+          "error": null,
+          "eval_count": 5,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 3,
+          "class": "speech",
+          "jp": "ずっと...",
+          "ko": "언제나...",
+          "ok": true,
+          "elapsed_ms": 146,
+          "error": null,
+          "eval_count": 5,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 4,
+          "class": "speech",
+          "jp": "...当たり前よね......",
+          "ko": "그건 당연한 일이야......",
+          "ok": true,
+          "elapsed_ms": 276,
+          "error": null,
+          "eval_count": 9,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 5,
+          "class": "speech",
+          "jp": "やっぱり変気にして変るんだわ...",
+          "ko": "그냥 기분이 변하면 마음도 변하는 거야...",
+          "ok": true,
+          "elapsed_ms": 400,
+          "error": null,
+          "eval_count": 15,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        }
+      ]
+    },
+    {
+      "page_idx": 4,
+      "page_number": 5,
+      "original_file": "004.webp",
+      "regions": [
+        {
+          "idx": 0,
+          "class": "speech",
+          "jp": "今日も朝から......このよっと...",
+          "ko": "오늘도 아침부터......이런 건데......",
+          "ok": true,
+          "elapsed_ms": 557,
+          "error": null,
+          "eval_count": 13,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 1,
+          "class": "speech",
+          "jp": "うんっ",
+          "ko": "응~",
+          "ok": true,
+          "elapsed_ms": 142,
+          "error": null,
+          "eval_count": 3,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 2,
+          "class": "speech",
+          "jp": "舌出せ",
+          "ko": "혀 내어",
+          "ok": true,
+          "elapsed_ms": 164,
+          "error": null,
+          "eval_count": 4,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 3,
+          "class": "speech",
+          "jp": "んっ",
+          "ko": "ん",
+          "ok": true,
+          "elapsed_ms": 80,
+          "error": null,
+          "eval_count": 2,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 4,
+          "class": "speech",
+          "jp": "ンっ",
+          "ko": "ﾝっ",
+          "ok": true,
+          "elapsed_ms": 102,
+          "error": null,
+          "eval_count": 3,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 5,
+          "class": "speech",
+          "jp": "ふっ♡",
+          "ko": "ふっ♡",
+          "ok": true,
+          "elapsed_ms": 165,
+          "error": null,
+          "eval_count": 4,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 6,
+          "class": "speech",
+          "jp": "........................",
+          "ko": "........................",
+          "ok": true,
+          "elapsed_ms": 80,
+          "error": null,
+          "eval_count": 2,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 7,
+          "class": "speech",
+          "jp": "でも・・・っひとつ・・・だけ・・・・・・",
+          "ko": "하지만... 하나...만...",
+          "ok": true,
+          "elapsed_ms": 251,
+          "error": null,
+          "eval_count": 8,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 8,
+          "class": "speech",
+          "jp": "うふぅうっ♡",
+          "ko": "우후후~♡",
+          "ok": true,
+          "elapsed_ms": 207,
+          "error": null,
+          "eval_count": 6,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 9,
+          "class": "speech",
+          "jp": "え...?",
+          "ko": "어...?",
+          "ok": true,
+          "elapsed_ms": 124,
+          "error": null,
+          "eval_count": 4,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 10,
+          "class": "speech",
+          "jp": "あのね......なんとなくても、何でも聞いたんだったんだよね......",
+          "ko": "그건... 아무것도 없었어도, 뭐든 들었었잖아...",
+          "ok": true,
+          "elapsed_ms": 513,
+          "error": null,
+          "eval_count": 20,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 11,
+          "class": "speech",
+          "jp": "要......",
+          "ko": "필요해......",
+          "ok": true,
+          "elapsed_ms": 145,
+          "error": null,
+          "eval_count": 5,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        }
+      ]
+    },
+    {
+      "page_idx": 5,
+      "page_number": 6,
+      "original_file": "005.webp",
+      "regions": [
+        {
+          "idx": 0,
+          "class": "speech",
+          "jp": "............",
+          "ko": "............",
+          "ok": true,
+          "elapsed_ms": 273,
+          "error": null,
+          "eval_count": 3,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 1,
+          "class": "speech",
+          "jp": "しかし、",
+          "ko": "하지만,",
+          "ok": true,
+          "elapsed_ms": 123,
+          "error": null,
+          "eval_count": 4,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 2,
+          "class": "speech",
+          "jp": "となり町の夏祭り...?",
+          "ko": "となり마ち의 여름 축제...?",
+          "ok": true,
+          "elapsed_ms": 337,
+          "error": null,
+          "eval_count": 12,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 3,
+          "class": "speech",
+          "jp": "............っ",
+          "ko": "............",
+          "ok": true,
+          "elapsed_ms": 144,
+          "error": null,
+          "eval_count": 3,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 4,
+          "class": "speech",
+          "jp": "へえ・・・",
+          "ko": "へえ...",
+          "ok": true,
+          "elapsed_ms": 164,
+          "error": null,
+          "eval_count": 4,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 5,
+          "class": "speech",
+          "jp": "...まーたやっかいなこと頼まれて...",
+          "ko": "또한 까다로운 일에 부탁받았네...",
+          "ok": true,
+          "elapsed_ms": 428,
+          "error": null,
+          "eval_count": 16,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 6,
+          "class": "speech",
+          "jp": "まぁまぁ",
+          "ko": "まぁまぁ",
+          "ok": true,
+          "elapsed_ms": 103,
+          "error": null,
+          "eval_count": 3,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        }
+      ]
+    },
+    {
+      "page_idx": 6,
+      "page_number": 7,
+      "original_file": "006.webp",
+      "regions": [
+        {
+          "idx": 0,
+          "class": "speech",
+          "jp": "それは、",
+          "ko": "그것은,",
+          "ok": true,
+          "elapsed_ms": 319,
+          "error": null,
+          "eval_count": 5,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 1,
+          "class": "speech",
+          "jp": "い...いい...の...?",
+          "ko": "이...이야...의...?",
+          "ok": true,
+          "elapsed_ms": 270,
+          "error": null,
+          "eval_count": 9,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 2,
+          "class": "speech",
+          "jp": "無理に行く必要なんてないんじゃないの...っ?",
+          "ko": "무리하게 가야 할 필요가 없잖아...?",
+          "ok": true,
+          "elapsed_ms": 357,
+          "error": null,
+          "eval_count": 13,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 3,
+          "class": "speech",
+          "jp": "............っ",
+          "ko": "............",
+          "ok": true,
+          "elapsed_ms": 142,
+          "error": null,
+          "eval_count": 3,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 4,
+          "class": "speech",
+          "jp": "来ようか...な...",
+          "ko": "같은 걸로 가자...나...",
+          "ok": true,
+          "elapsed_ms": 298,
+          "error": null,
+          "eval_count": 10,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 5,
+          "class": "speech",
+          "jp": "母さん...は......",
+          "ko": "모마...은......",
+          "ok": true,
+          "elapsed_ms": 210,
+          "error": null,
+          "eval_count": 6,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 6,
+          "class": "speech",
+          "jp": "えっ?",
+          "ko": "어?",
+          "ok": true,
+          "elapsed_ms": 103,
+          "error": null,
+          "eval_count": 3,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 7,
+          "class": "speech",
+          "jp": "いいのもなにも...",
+          "ko": "좋은 것도 아무것도...",
+          "ok": true,
+          "elapsed_ms": 253,
+          "error": null,
+          "eval_count": 8,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 8,
+          "class": "speech",
+          "jp": "連れてく気だったんでしょ......っ?",
+          "ko": "연れて갈 생각이었잖아......?",
+          "ok": true,
+          "elapsed_ms": 294,
+          "error": null,
+          "eval_count": 10,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        }
+      ]
+    },
+    {
+      "page_idx": 8,
+      "page_number": 9,
+      "original_file": "008.webp",
+      "regions": [
+        {
+          "idx": 0,
+          "class": "speech",
+          "jp": "それじゃ...いってくるよ......誤魔化しを伝えて......ちゃんと",
+          "ko": "그렇다면... 가자... 잘못된 걸 전해... 꼭",
+          "ok": true,
+          "elapsed_ms": 792,
+          "error": null,
+          "eval_count": 17,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 1,
+          "class": "speech",
+          "jp": "いってきます・・・",
+          "ko": "가지 가겠습니다...",
+          "ok": true,
+          "elapsed_ms": 209,
+          "error": null,
+          "eval_count": 6,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 2,
+          "class": "speech",
+          "jp": "その場だけを......",
+          "ko": "그만 그곳만을...",
+          "ok": true,
+          "elapsed_ms": 252,
+          "error": null,
+          "eval_count": 8,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 3,
+          "class": "speech",
+          "jp": ".........",
+          "ko": ".........\n\n</think>\n\n.........\n\n",
+          "ok": true,
+          "elapsed_ms": 189,
+          "error": null,
+          "eval_count": 7,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 4,
+          "class": "speech",
+          "jp": "取り繕って............",
+          "ko": "とりあんじて............",
+          "ok": true,
+          "elapsed_ms": 231,
+          "error": null,
+          "eval_count": 7,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 5,
+          "class": "speech",
+          "jp": "言わな...きゃ......",
+          "ko": "말해...야...",
+          "ok": true,
+          "elapsed_ms": 205,
+          "error": null,
+          "eval_count": 6,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 6,
+          "class": "speech",
+          "jp": "流されないように...ちゃんと...",
+          "ko": "그대로 흘러가지 않도록... 꼭...",
+          "ok": true,
+          "elapsed_ms": 432,
+          "error": null,
+          "eval_count": 16,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 7,
+          "class": "speech",
+          "jp": "しな...きゃ...",
+          "ko": "しな...きゃ...",
+          "ok": true,
+          "elapsed_ms": 209,
+          "error": null,
+          "eval_count": 6,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 8,
+          "class": "speech",
+          "jp": "え・・・え・・・っ?",
+          "ko": "에...에...?",
+          "ok": true,
+          "elapsed_ms": 211,
+          "error": null,
+          "eval_count": 6,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 9,
+          "class": "speech",
+          "jp": "下...着...っ?",
+          "ko": "아...옷...?",
+          "ok": true,
+          "elapsed_ms": 211,
+          "error": null,
+          "eval_count": 6,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 10,
+          "class": "speech",
+          "jp": "ホレホレ・・・っ♪",
+          "ko": "호레호레...♪",
+          "ok": true,
+          "elapsed_ms": 229,
+          "error": null,
+          "eval_count": 7,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 11,
+          "class": "speech",
+          "jp": "ウ...ウソっ",
+          "ko": "우...우스...",
+          "ok": true,
+          "elapsed_ms": 211,
+          "error": null,
+          "eval_count": 6,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 12,
+          "class": "speech",
+          "jp": "なに...これ...",
+          "ko": "이게...뭐야...",
+          "ok": true,
+          "elapsed_ms": 233,
+          "error": null,
+          "eval_count": 7,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 13,
+          "class": "speech",
+          "jp": "いいから着んしゃい♪",
+          "ko": "좋아, 입으면 되는걸♪",
+          "ok": true,
+          "elapsed_ms": 291,
+          "error": null,
+          "eval_count": 10,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 14,
+          "class": "speech",
+          "jp": "ちょ...っと......っ",
+          "ko": "ちょ...っと......っ → 조금... 조금...",
+          "ok": true,
+          "elapsed_ms": 317,
+          "error": null,
+          "eval_count": 11,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 15,
+          "class": "speech",
+          "jp": "こんな・・・",
+          "ko": "이렇게...",
+          "ok": true,
+          "elapsed_ms": 147,
+          "error": null,
+          "eval_count": 5,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 16,
+          "class": "speech",
+          "jp": "格好...っ",
+          "ko": "격조...",
+          "ok": true,
+          "elapsed_ms": 163,
+          "error": null,
+          "eval_count": 4,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        }
+      ]
+    },
+    {
+      "page_idx": 9,
+      "page_number": 10,
+      "original_file": "009.webp",
+      "regions": [
+        {
+          "idx": 0,
+          "class": "speech",
+          "jp": "お楽しみはこっちじゃ♪",
+          "ko": "오락은 이쪽이야♪",
+          "ok": true,
+          "elapsed_ms": 473,
+          "error": null,
+          "eval_count": 9,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 1,
+          "class": "speech",
+          "jp": "...いつもの格好していても...",
+          "ko": "いつもの格好をしていても...",
+          "ok": true,
+          "elapsed_ms": 273,
+          "error": null,
+          "eval_count": 9,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 2,
+          "class": "speech",
+          "jp": "冷やかしで見ては回るがのお...っ♪",
+          "ko": "냉장고에서 보고 다니는 거야, 그거야...♪",
+          "ok": true,
+          "elapsed_ms": 473,
+          "error": null,
+          "eval_count": 18,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 3,
+          "class": "speech",
+          "jp": "服の下に...あんなの着てたら...",
+          "ko": "의상 아래에... 그런 걸 입으면...",
+          "ok": true,
+          "elapsed_ms": 318,
+          "error": null,
+          "eval_count": 11,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 4,
+          "class": "speech",
+          "jp": "やっぱり似合うので、心のように上から服を着るんじゃ......",
+          "ko": "やっぱり 잘 어울어, 마음처럼 위에서부터 옷을 입는 거야......",
+          "ok": true,
+          "elapsed_ms": 519,
+          "error": null,
+          "eval_count": 20,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 5,
+          "class": "speech",
+          "jp": "誰も気がつかなくても...",
+          "ko": "누구도 알아보지 못해도...",
+          "ok": true,
+          "elapsed_ms": 316,
+          "error": null,
+          "eval_count": 11,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 6,
+          "class": "speech",
+          "jp": "しかし、",
+          "ko": "하지만,",
+          "ok": true,
+          "elapsed_ms": 123,
+          "error": null,
+          "eval_count": 4,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        },
+        {
+          "idx": 7,
+          "class": "speech",
+          "jp": "いくら...なんでも...っ",
+          "ko": "언제나 그런 옷을 입고 있어도...",
+          "ok": true,
+          "elapsed_ms": 358,
+          "error": null,
+          "eval_count": 13,
+          "load_duration_ms": 0,
+          "thinking_present": false
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "total_regions": 67,
+    "ok": 67,
+    "fail": 0,
+    "total_ms": 18821
+  }
+}
