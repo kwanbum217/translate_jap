@@ -8,7 +8,11 @@
 
 1. **Codex CLI `gpt-6-luna` 우선 (2026-12-18 사용자 지시 갱신, Claude Haiku 제외)**: `orca orchestration worker-start ... --agent codex --model gpt-6-luna --effort medium`.
    - 모델 ID는 `orca agent models --agent codex`의 `gpt-6-luna`(default effort high, 여기서는 medium 사용).
-2. **대체**: Codex 한도/장애 시 OpenRouter 무료 모델(`--agent pi --model openrouter/recursive/flint-v1.1:free` 등). 딥시크 무료 모델 금지. **Claude Haiku는 사용하지 않는다.**
+2. **대체 (gpt-6-luna 토큰 소진/불가 시)**: pi OpenRouter 무료 모델을 과업에 맞게 배정한다.
+   - 구현·TDD 수정: `--agent pi --model openrouter/recursive/flint-v1.1:free`
+   - 리뷰·E2E 검증·QA: `--agent pi --model openrouter/nvidia/nemotron-3.5-super-vl:free` (심층은 `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free`)
+   - 경량: `--agent pi --model openrouter/nvidia/nemotron-3.5-lightning:free`; OpenRouter 한도/장애 시 `opencode-go/subq-savant-1.4-free`
+   - 딥시크 무료 모델 금지. **Claude Haiku는 사용하지 않는다.**
 3. 신규·재시도·후속 워커 모두 위 우선순위를 적용한다.
 
 ## 워커 로스터 (초기 계획)
@@ -84,6 +88,7 @@
   - [`scripts/orca_metrics.py`](../../scripts/orca_metrics.py): Orca inbox JSON 타임라인/응답 지연/붙여넣기용 지표 행 출력(stdlib only).
   - `AGENTS.md` 9장에 등급·지표·섀도·공용 정책 규칙 추가, `specs/00-spec-template.md`에 `Change tier` + 지표 기록 항목 추가, `docs/README.md` 인덱스 등록.
   - 검토 결론: 지표·등급·공용 정책 파일은 이 규모에서 비용 대비 효과가 큼(단, 지표 기록은 1행으로 제한). 섀도 모드는 eval 세트가 실제 결함 사례로 채워져 있을 때만 이득 — 현재 E1~E7로 시작 가능하나 전면 자동 승인은 아직 이르다. 반복 지시는 이미 AGENTS/TDD_DISPATCH/템플릿/worker-mode 훅으로 이동됨.
+- 2026-12-18: **다음 권장 진행(웨이브 9)**: ① **69 Builder-LLM-NumberFix** 디스패치(`ctx_df867cd29839`, Codex gpt-6-luna medium, spec 69) — `NumberMismatch` 한국어 수사(두/세/열두 등) 허용으로 p26/p30 오탐 수정; ② **`huihui_ai/qwen3.5-abliterated:9b` pull 완료(6.6GB, 38GiB 여유)** 스모크 성공: JSON 유효, 성인 대사 거부 없음(`아아, 안 돼… 저런 데 손대지 마…`), 모델 로드 후 7토큰 0.17s(~41 tok/s). `qwen3:8b`도 성인 대사 스모크 통과(콜드 로드 9.4s, 46토큰 1.12s). 두 모델로 NumberFix 후 `p25~30` 6p 스크리닝 예정. 정책: gpt-6-luna 토큰 소진 시 pi OpenRouter 무료(구현 flint-v1.1, 검증 nemotron-3.5-super-vl) 대체 명시.
 - 2026-12-18: **신모델 1순위 테스트 결과 — 기각**: `eriktonon/qwen3.8-uncensored:9b` (68 Reviewer-E2E-Opt8). 스모크(JSON/성인 거부 없음)는 통과했으나 36p 콜드 **745.90s(3.50× 느림)**, 웜 163.78/134.25s, **매 실행 3페이지 실패(p11/p26/p30)**, 자동 이상 58건(숫자3+기호0+**빈 번역 55**=실패 페이지 대체), 검증 실패 28회·rescue 12줄. 중국어 혼입(ChineseMix)과 NumberMismatch 재발, 성인 대사 거부는 없었으나 의미 오역 확인. → **채택 비권고**; 다음 후보(Qwen3.5-9B abliterated/uncensored, Qwen3.8 kiwi/DefualtDerg, 로컬 qwen3:8b)을 **스모크+6페이지 스크리닝** 후 전체 36p 검증 권고. 산출물 `docs/reviews/optimization-e2e-review7.md`, `docs/qa/optimization-e2e-data7.md`, `docs/qa/opt-e2e7-*.png`.
 - 2026-12-18: **신모델 pull·스모크 성공**: `eriktonon/qwen3.8-uncensored:9b` pull 완료(131s, 6.4GB, 디스크 가용 55GiB). 직접 스모크: JSON schema 준수, 성인 대사(`ああっ、ダメ…そんなところ触らないで…`) 거부 없이 한국어 번역(`아악, 안 돼… 그런 곳은 건드리지 마…`), 콜드 로드 14.4s, 생성 36토큰/931ms(~39 tok/s). **68 Reviewer-E2E-Opt8 디스패치**(Codex gpt-6-luna medium) — 콜드/웜·성인 거부 표본·품질 10배·채택 판정.
 - 2026-12-18: **모델 교체 검증 준비**: 사용자 지시로 과부하·행 원인인 `richardyoung/qwen4-35b-a3b-rebel-think-uncensored:IQ3_XXS`(27GB) 삭제 → 디스크 가용 24→**49GiB**. 1순위 대체 `eriktonon/qwen3.8-uncensored:9b`(Qwen3.8-9B Heretic, "0% refusal" 주장, 6.4GB) pull 진행. **67 Reviewer-E2E-Opt7은 qwen4 러너 행으로 lost/failed** → 동일 목표를 신모델·웨이브 8 기준으로 재정의한 **68 Reviewer-E2E-Opt8** 명세 작성(모델 스모크·성인 거부·콜드/웜·품질 10배·채택 판정).
