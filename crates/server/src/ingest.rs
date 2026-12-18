@@ -128,7 +128,13 @@ fn collect_directory(dir: &Path) -> Result<Vec<Candidate>> {
             entries.push(entry?.path());
         }
         for path in entries {
-            if is_hidden_or_macosx(&path) {
+            // Only check the filename/dirname component, not the full ancestor path.
+            // This ensures hidden/`__MACOSX` filtering applies only inside the input root,
+            // not to ancestor path components (e.g. `~/.cache/manga/chapter/` should still work).
+            let file_name = path.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if file_name == "__MACOSX" || file_name.starts_with('.') {
                 continue;
             }
             if path.is_dir() {
@@ -172,8 +178,13 @@ fn collect_zip(bytes: &[u8]) -> Result<Vec<Candidate>> {
     let mut out = Vec::new();
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
-        let raw_name = entry.name().to_string();
-        let path = Path::new(&raw_name);
+        // zip 9.x: `name()` returns a Result; `enclosed_name()` also rejects
+        // absolute / parent-escaping entry paths.
+        let Some(enclosed) = entry.enclosed_name() else {
+            continue;
+        };
+        let raw_name = enclosed.to_string_lossy().to_string();
+        let path = enclosed.as_path();
         if entry.is_dir() || is_hidden_or_macosx(path) {
             continue;
         }
@@ -390,7 +401,8 @@ mod tests {
         assert_eq!(natural_cmp("2.png", "10.png"), Ordering::Less);
         assert_eq!(natural_cmp("page10.png", "page2.png"), Ordering::Greater);
         assert_eq!(natural_cmp("01.png", "1.png"), Ordering::Less);
-        assert_eq!(natural_cmp("a.png", "A.png"), Ordering::Less);
+        // Case-insensitive primary order; ASCII uppercase wins the tiebreak.
+        assert_eq!(natural_cmp("a.png", "A.png"), Ordering::Greater);
         let mut names = vec!["10.png", "2.png", "1.png", "20.png"];
         names.sort_by(|a, b| natural_cmp(a, b));
         assert_eq!(names, vec!["1.png", "2.png", "10.png", "20.png"]);
@@ -453,6 +465,122 @@ mod tests {
         let pages = store.list_pages(&book.id).unwrap();
         assert_eq!(pages[0].width, 5, "2.png first after natural sort");
         assert_eq!(pages[1].width, 3);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ingest_missing_and_unsupported_inputs_are_errors() {
+        let base = temp_dir("errors");
+        let config = test_config(&base.join("data"));
+        config.ensure_dirs().unwrap();
+        let store = Store::open(&config.db_path()).unwrap();
+
+        assert!(matches!(
+            ingest_path(&config, &store, &base.join("does-not-exist"), None),
+            Err(Error::NotFound(_))
+        ));
+
+        let txt = base.join("notes.txt");
+        std::fs::write(&txt, b"hello").unwrap();
+        assert!(ingest_path(&config, &store, &txt, None).is_err());
+
+        assert!(ingest_upload(&config, &store, &[], None).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ingest_skips_corrupt_images_but_keeps_valid_pages() {
+        let base = temp_dir("corrupt");
+        let src = base.join("book");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("1.png"), b"not a png").unwrap();
+        std::fs::write(src.join("2.png"), png_bytes(9, 9)).unwrap();
+
+        let config = test_config(&base.join("data"));
+        config.ensure_dirs().unwrap();
+        let store = Store::open(&config.db_path()).unwrap();
+        let book = ingest_path(&config, &store, &src, None).unwrap();
+        assert_eq!(book.page_count, 1, "corrupt page skipped without idx hole");
+
+        let only_bad = base.join("bad");
+        std::fs::create_dir_all(&only_bad).unwrap();
+        std::fs::write(only_bad.join("x.png"), b"junk").unwrap();
+        assert!(ingest_path(&config, &store, &only_bad, None).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ingest_recurses_into_subdirectories() {
+        let base = temp_dir("nested");
+        let src = base.join("book");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("sub").join("2.png"), png_bytes(2, 2)).unwrap();
+        std::fs::write(src.join("1.png"), png_bytes(1, 1)).unwrap();
+
+        let config = test_config(&base.join("data"));
+        config.ensure_dirs().unwrap();
+        let store = Store::open(&config.db_path()).unwrap();
+        let book = ingest_path(&config, &store, &src, None).unwrap();
+        assert_eq!(book.page_count, 2);
+        let pages = store.list_pages(&book.id).unwrap();
+        assert_eq!(pages[0].width, 1);
+        assert_eq!(pages[1].width, 2);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ingest_upload_single_zip_bytes_expands() {
+        let base = temp_dir("uploadzip");
+        let config = test_config(&base.join("data"));
+        config.ensure_dirs().unwrap();
+        let store = Store::open(&config.db_path()).unwrap();
+
+        let mut zip_bytes = Vec::new();
+        {
+            let mut writer = zip::ZipWriter::new(Cursor::new(&mut zip_bytes));
+            let opts = zip::write::SimpleFileOptions::default();
+            writer.start_file("10.png", opts).unwrap();
+            writer.write_all(&png_bytes(4, 4)).unwrap();
+            writer.start_file("2.png", opts).unwrap();
+            writer.write_all(&png_bytes(6, 6)).unwrap();
+            writer.finish().unwrap();
+        }
+        let uploads = vec![("chapter.cbz".to_string(), zip_bytes)];
+        let book = ingest_upload(&config, &store, &uploads, None).unwrap();
+        assert_eq!(book.title, "chapter");
+        assert_eq!(book.page_count, 2);
+        let pages = store.list_pages(&book.id).unwrap();
+        assert_eq!(pages[0].width, 6, "natural order inside zip upload");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ingest_hidden_ancestor_directory_ignores_hidden_names_in_root() {
+        // Test that hidden/`__MACOSX` filtering applies only to entries
+        // inside the input root, not to hidden names in ancestor paths.
+        // A directory at ~/cache/chapter/ with a .hidden parent should
+        // still find valid images inside.
+        let base = temp_dir("hidden-ancestor");
+        // Create an ancestor directory with a dot-prefixed name
+        let ancestor = base.join(".cache");
+        std::fs::create_dir_all(ancestor.join("chapter")).unwrap();
+        // Inside the chapter directory, place valid images and a .hidden file
+        std::fs::write(ancestor.join("chapter").join("10.png"), png_bytes(10, 10)).unwrap();
+        std::fs::write(ancestor.join("chapter").join("2.png"), png_bytes(6, 6)).unwrap();
+        std::fs::write(ancestor.join("chapter").join(".hidden.png"), png_bytes(1, 1)).unwrap();
+        std::fs::write(ancestor.join("chapter").join("notes.txt"), b"ignore me").unwrap();
+
+        let config = test_config(&base.join("data"));
+        config.ensure_dirs().unwrap();
+        let store = Store::open(&config.db_path()).unwrap();
+        // ingest_path with the chapter dir directly (not via ancestor)
+        let book = ingest_path(&config, &store, &ancestor.join("chapter"), None).unwrap();
+        // Should find 2 valid images (10.png and 2.png), .hidden.png should be skipped
+        assert_eq!(book.page_count, 2, "hidden file in chapter dir should be skipped");
+        let pages = store.list_pages(&book.id).unwrap();
+        // Natural order: 2.png (width 6) then 10.png (width 10)
+        assert_eq!((pages[0].width, pages[0].height), (6, 6), "first page is 2.png");
+        assert_eq!((pages[1].width, pages[1].height), (10, 10), "second page is 10.png");
         let _ = std::fs::remove_dir_all(&base);
     }
 

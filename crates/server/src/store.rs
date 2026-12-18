@@ -636,7 +636,8 @@ impl Store {
         if !new_regions.is_empty() {
             let keep: Vec<i32> = new_regions.iter().map(|r| r.idx).collect();
             let placeholders = keep.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-            let mut sql_params: Vec<rusqlite::types::Value> = vec![page_id.into()];
+            let mut sql_params: Vec<rusqlite::types::Value> =
+                vec![rusqlite::types::Value::Text(page_id.to_string())];
             for k in &keep {
                 sql_params.push((*k).into());
             }
@@ -1069,6 +1070,63 @@ mod tests {
         assert_eq!(done.status, JobStatus::Done);
         assert!(done.finished_at.is_some());
         assert!(store.get_job("missing").is_err());
+    }
+
+    #[test]
+    fn list_pages_orders_by_idx_regardless_of_insert_order() {
+        let (store, book) = store_with_book();
+        store.insert_page_parts(&book.id, 2, "2.png", 10, 10).unwrap();
+        store.insert_page_parts(&book.id, 0, "0.png", 10, 10).unwrap();
+        store.insert_page_parts(&book.id, 1, "1.png", 10, 10).unwrap();
+        let idxs: Vec<i32> = store.list_pages(&book.id).unwrap().iter().map(|p| p.idx).collect();
+        assert_eq!(idxs, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn updates_on_missing_rows_are_not_found() {
+        let (store, _book) = store_with_book();
+        assert!(matches!(
+            store.update_region("nope", &RegionPatch::default()),
+            Err(Error::NotFound(_))
+        ));
+        assert!(matches!(
+            store.update_job("nope", &JobUpdate::default()),
+            Err(Error::NotFound(_))
+        ));
+        assert!(matches!(store.get_book_detail("nope"), Err(Error::NotFound(_))));
+    }
+
+    #[test]
+    fn add_glossary_rejects_empty_src_or_dst() {
+        let (store, _book) = store_with_book();
+        assert!(store.add_glossary("", "x", None, None).is_err());
+        assert!(store.add_glossary("x", "  ", None, None).is_err());
+        assert!(store.list_glossary(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn cache_delete_prefix_escapes_like_wildcards() {
+        let (store, _book) = store_with_book();
+        store.cache_put("a_b:1", "1").unwrap();
+        store.cache_put("aXb:2", "2").unwrap();
+        // '_' in the prefix is literal, not a single-char wildcard.
+        assert_eq!(store.cache_delete_prefix("a_b").unwrap(), 1);
+        assert_eq!(store.cache_get("aXb:2").unwrap().as_deref(), Some("2"));
+    }
+
+    #[test]
+    fn delete_book_cascades_pages_and_regions() {
+        let (store, book) = store_with_book();
+        let page = store.insert_page_parts(&book.id, 0, "p.png", 10, 10).unwrap();
+        store
+            .upsert_regions(
+                &page.id,
+                &[NewRegion::new(0, bbox(0.0, 0.0, 5.0, 5.0), RegionClass::Speech)],
+            )
+            .unwrap();
+        assert!(store.delete_book(&book.id).unwrap());
+        assert!(matches!(store.get_page(&page.id), Err(Error::NotFound(_))));
+        assert!(!store.delete_book(&book.id).unwrap(), "second delete is a no-op");
     }
 
     #[test]
