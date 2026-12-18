@@ -75,6 +75,9 @@ fn main() -> anyhow::Result<()> {
     let before = RenderOptions {
         font_path: font,
         small_readable_min_font_size: 13.0,
+        small_readable_page_height_ratio: 0.008,
+        small_readable_min_bound: 20.0,
+        small_readable_max_bound: 32.0,
         small_expand_max_px: 40.0,
         ..RenderOptions::default()
     };

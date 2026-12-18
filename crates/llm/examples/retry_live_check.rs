@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 use translate_jap_llm::{
-    translate_page, GlossaryItem, LlmConfig, LlmError, OllamaClient, PageInput, RegionInput,
+    GlossaryItem, LlmConfig, LlmError, OllamaClient, PageInput, RegionInput, translate_page,
 };
 
 const DEFAULT_JSON: &str = "data/outputs/opt-bench-20261218-180923/out/translation.json";
@@ -96,11 +96,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     started.elapsed().as_secs_f64()
                 );
                 println!("  raw head: {}", snippet(&raw, 0, 160));
-                println!("  raw tail: {}", snippet(&raw, raw.chars().count().saturating_sub(160), 160));
+                println!(
+                    "  raw tail: {}",
+                    snippet(&raw, raw.chars().count().saturating_sub(160), 160)
+                );
             }
             Err(e) => {
                 failed += 1;
-                println!("page {idx}: ERROR {e} elapsed={:.1}s", started.elapsed().as_secs_f64());
+                println!(
+                    "page {idx}: ERROR {e} elapsed={:.1}s",
+                    started.elapsed().as_secs_f64()
+                );
             }
         }
     }
@@ -158,6 +164,8 @@ fn issue_kind(issue: &translate_jap_llm::ValidationIssue) -> String {
         V::JapaneseRemains { id, .. } => format!("JapaneseRemains({id})"),
         V::ChineseMix { id, .. } => format!("ChineseMix({id})"),
         V::LatinRemains { id, .. } => format!("LatinRemains({id})"),
+        V::NumberMismatch { id, .. } => format!("NumberMismatch({id})"),
+        V::GlossaryMismatch { id, .. } => format!("GlossaryMismatch({id})"),
         V::TooLong { id, .. } => format!("TooLong({id})"),
         V::RefusalOrExplanation { id, .. } => format!("Refusal({id})"),
     }

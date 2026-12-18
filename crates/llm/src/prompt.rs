@@ -1,7 +1,7 @@
 use aho_corasick::AhoCorasickBuilder;
 
 use crate::client::RESCUE_TEMPERATURES;
-use crate::{ChatMessage, GlossaryItem, PageInput, RegionInput, PROMPT_VERSION};
+use crate::{ChatMessage, GlossaryItem, PROMPT_VERSION, PageInput, RegionInput};
 
 /// Fixed system prompt (byte-identical across calls).
 ///
@@ -390,9 +390,10 @@ mod tests {
         assert_eq!(a[0].content, b[0].content);
         assert_eq!(a[1].content, b[1].content);
         assert!(a[1].content.contains("[현재 페이지]"));
-        assert!(a[1]
-            .content
-            .contains("위 항목을 id 그대로 한국어로 번역해 JSON으로만 응답하라."));
+        assert!(
+            a[1].content
+                .contains("위 항목을 id 그대로 한국어로 번역해 JSON으로만 응답하라.")
+        );
     }
 
     #[test]
@@ -418,29 +419,45 @@ mod tests {
         );
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[0].role, "system");
-        assert_eq!(msgs[0].content, system_prompt(), "system prompt must be byte-identical");
+        assert_eq!(
+            msgs[0].content,
+            system_prompt(),
+            "system prompt must be byte-identical"
+        );
         let user = &msgs[1].content;
-        assert!(user.contains("[단일 항목 재번역]"), "rescue marker missing: {user}");
+        assert!(
+            user.contains("[단일 항목 재번역]"),
+            "rescue marker missing: {user}"
+        );
         assert!(user.contains("ドキドキ"), "target source missing: {user}");
         assert!(!user.contains("逃げろ！"), "other region leaked: {user}");
-        assert!(!user.contains("이전 대사"), "previous page context leaked: {user}");
+        assert!(
+            !user.contains("이전 대사"),
+            "previous page context leaked: {user}"
+        );
         assert!(!user.contains("山姫"), "glossary leaked: {user}");
-        assert!(user.contains("두근두근"), "previous bad translation missing: {user}");
-        assert!(user.contains("이전과 다른"), "no-reuse rule missing: {user}");
-        assert!(user.contains("\"id\":1"), "single-id output shape missing: {user}");
-        assert!(!user.contains("\"id\":0"), "other id in output shape: {user}");
+        assert!(
+            user.contains("두근두근"),
+            "previous bad translation missing: {user}"
+        );
+        assert!(
+            user.contains("이전과 다른"),
+            "no-reuse rule missing: {user}"
+        );
+        assert!(
+            user.contains("\"id\":1"),
+            "single-id output shape missing: {user}"
+        );
+        assert!(
+            !user.contains("\"id\":0"),
+            "other id in output shape: {user}"
+        );
     }
 
     #[test]
     fn rescue_messages_third_try_is_labelled_with_budget_of_three() {
         let input = sample_input();
-        let msgs = build_rescue_messages(
-            &input,
-            1,
-            &["가".to_string(), "나".to_string()],
-            &[],
-            3,
-        );
+        let msgs = build_rescue_messages(&input, 1, &["가".to_string(), "나".to_string()], &[], 3);
         let user = &msgs[1].content;
         assert!(user.contains("rescue 3/3"), "budget marker missing: {user}");
         assert!(user.contains("세 번째"), "third try marker missing: {user}");
@@ -450,9 +467,17 @@ mod tests {
     fn rescue_and_partial_messages_forbid_latin_words() {
         let input = sample_input();
         let rescue = build_rescue_messages(&input, 1, &[], &[], 1);
-        assert!(rescue[1].content.contains("영문"), "rescue latin rule missing: {}", rescue[1].content);
+        assert!(
+            rescue[1].content.contains("영문"),
+            "rescue latin rule missing: {}",
+            rescue[1].content
+        );
         let partial = build_partial_messages(&input, &[1], &[]);
-        assert!(partial[1].content.contains("영문"), "partial latin rule missing: {}", partial[1].content);
+        assert!(
+            partial[1].content.contains("영문"),
+            "partial latin rule missing: {}",
+            partial[1].content
+        );
     }
 
     #[test]
@@ -465,12 +490,16 @@ mod tests {
             &["id 1: \"exposed\" 에 영문 단어가 남아 있다(문제 단어: exposed).".to_string()],
             1,
         );
-        assert!(msgs[1].content.contains("문제 단어: exposed"), "{}", msgs[1].content);
+        assert!(
+            msgs[1].content.contains("문제 단어: exposed"),
+            "{}",
+            msgs[1].content
+        );
     }
 
     #[test]
-    fn prompt_version_is_v3_for_latin_rule() {
-        assert_eq!(crate::PROMPT_VERSION, "v3");
+    fn prompt_version_is_v4_for_normalization_and_validation_rules() {
+        assert_eq!(crate::PROMPT_VERSION, "v4");
     }
 
     #[test]
@@ -486,7 +515,13 @@ mod tests {
         );
         assert_ne!(first[1].content, second[1].content);
         let user = &second[1].content;
-        assert!(user.contains("두 번째"), "second retry marker missing: {user}");
-        assert!(user.contains("도망가") && user.contains("도망쳐"), "previous answers missing: {user}");
+        assert!(
+            user.contains("두 번째"),
+            "second retry marker missing: {user}"
+        );
+        assert!(
+            user.contains("도망가") && user.contains("도망쳐"),
+            "previous answers missing: {user}"
+        );
     }
 }

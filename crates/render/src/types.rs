@@ -41,6 +41,11 @@ pub struct RenderOptions {
     /// are grown further to reach this size; they only shrink below it when the
     /// growth cap is reached.
     pub small_readable_min_font_size: f32,
+    /// Fraction of page height used as a readability floor for small bubbles.
+    pub small_readable_page_height_ratio: f32,
+    /// Bounds applied to the page-relative small-bubble floor.
+    pub small_readable_min_bound: f32,
+    pub small_readable_max_bound: f32,
     /// Maximum growth in pixels per side for a small region that needs room
     /// for its text. Neighbours and the page edge still limit growth.
     pub small_expand_max_px: f32,
@@ -65,6 +70,9 @@ impl Default for RenderOptions {
             min_font_size: 10.0,
             readable_min_font_size: 13.0,
             small_readable_min_font_size: 18.0,
+            small_readable_page_height_ratio: 0.008,
+            small_readable_min_bound: 20.0,
+            small_readable_max_bound: 32.0,
             small_expand_max_px: 32.0,
             max_font_size: 72.0,
             line_height_scale: 1.15,

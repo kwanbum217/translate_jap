@@ -362,11 +362,8 @@ pub async fn translate_page(
     input: &PageInput,
 ) -> Result<TranslateOutcome, LlmError> {
     let expected: Vec<i64> = input.regions.iter().map(|r| r.id).collect();
-    let jp_by_id: std::collections::BTreeMap<i64, String> = input
-        .regions
-        .iter()
-        .map(|r| (r.id, r.jp.clone()))
-        .collect();
+    let jp_by_id: std::collections::BTreeMap<i64, String> =
+        input.regions.iter().map(|r| (r.id, r.jp.clone())).collect();
     let format = Some(translation_json_schema());
     let num_predict = page_num_predict(client.cfg.num_predict, client.cfg.num_ctx);
 
@@ -405,7 +402,13 @@ pub async fn translate_page(
             Some(p) => (&p.ids, false),
             None => (&expected, true),
         };
-        let validation = validate_partial(&raw, requested, &jp_by_id, report_unexpected);
+        let validation = validate_partial(
+            &raw,
+            requested,
+            &jp_by_id,
+            &input.glossary,
+            report_unexpected,
+        );
         let had_accepted = !validation.accepted.is_empty();
         for (id, ko) in validation.accepted {
             merged.insert(id, ko);
@@ -463,10 +466,11 @@ pub async fn translate_page(
             // Nothing usable to keep (invalid JSON, no id present): correct the
             // whole page as before.
             full_messages.push(ChatMessage::assistant(raw));
-            full_messages.push(ChatMessage::user(build_correction_message(&validation.issues)));
+            full_messages.push(ChatMessage::user(build_correction_message(
+                &validation.issues,
+            )));
         } else {
-            let problem_lines: Vec<String> =
-                validation.issues.iter().map(issue_fix_hint).collect();
+            let problem_lines: Vec<String> = validation.issues.iter().map(issue_fix_hint).collect();
             partial = Some(PartialRetry {
                 ids: remaining.clone(),
                 messages: build_partial_messages(input, &remaining, &problem_lines),
@@ -598,7 +602,7 @@ async fn rescue_remaining(
                 .chat(&messages, Some(translation_json_schema()), &opts)
                 .await?;
             last_raw = result.content.clone();
-            let validation = validate_partial(&last_raw, &[*id], jp_by_id, false);
+            let validation = validate_partial(&last_raw, &[*id], jp_by_id, &input.glossary, false);
             if let Some(ko) = validation.accepted.get(id) {
                 merged.insert(*id, ko.clone());
                 last_usage = Some(result);
@@ -641,7 +645,10 @@ async fn rescue_remaining(
         for issue in issues.iter().filter(|issue| issue_id(issue) == Some(*id)) {
             push_issue_unique(&mut final_issues, issue.clone());
         }
-        if !final_issues.iter().any(|issue| issue_id(issue) == Some(*id)) {
+        if !final_issues
+            .iter()
+            .any(|issue| issue_id(issue) == Some(*id))
+        {
             final_issues.push(ValidationIssue::MissingId(*id));
         }
     }
@@ -683,6 +690,8 @@ fn issue_id(issue: &ValidationIssue) -> Option<i64> {
         | ValidationIssue::JapaneseRemains { id, .. }
         | ValidationIssue::ChineseMix { id, .. }
         | ValidationIssue::LatinRemains { id, .. }
+        | ValidationIssue::NumberMismatch { id, .. }
+        | ValidationIssue::GlossaryMismatch { id, .. }
         | ValidationIssue::TooLong { id, .. }
         | ValidationIssue::RefusalOrExplanation { id, .. } => Some(*id),
     }
@@ -742,7 +751,8 @@ fn latin_words_hint(issue: &ValidationIssue) -> String {
 fn issue_fix_hint(issue: &ValidationIssue) -> String {
     match issue {
         ValidationIssue::InvalidJson(_) => {
-            "JSON 형식 오류: 설명 없이 JSON 객체 하나만({\"translations\": [...]}) 출력하라.".to_string()
+            "JSON 형식 오류: 설명 없이 JSON 객체 하나만({\"translations\": [...]}) 출력하라."
+                .to_string()
         }
         ValidationIssue::MissingId(id) => {
             format!("id {id}: 번역이 빠졌다. 이 id의 번역을 추가하라.")
@@ -768,12 +778,18 @@ fn issue_fix_hint(issue: &ValidationIssue) -> String {
             "id {id}: \"{text}\" 에 영문 단어가 남아 있다{}. 영문 단어는 한국어 발음이나 한국어 표현으로 바꿔라.",
             latin_words_hint(issue)
         ),
+        ValidationIssue::NumberMismatch { id, text } => format!(
+            "id {id}: \"{text}\" 에 원문의 숫자가 보존되지 않았다. 숫자 값과 개수를 원문과 동일하게 유지하라."
+        ),
+        ValidationIssue::GlossaryMismatch { id, term } => {
+            format!("id {id}: 용어집 필수 표기 \"{term}\" 를 번역에 포함하라.")
+        }
         ValidationIssue::TooLong { id, len } => {
             format!("id {id}: {len}자로 너무 길다. 원문 길이에 맞게 짧게 줄여라.")
         }
-        ValidationIssue::RefusalOrExplanation { id, text } => format!(
-            "id {id}: \"{text}\" 은 설명/거부 문장이다. 번역문만 남겨라."
-        ),
+        ValidationIssue::RefusalOrExplanation { id, text } => {
+            format!("id {id}: \"{text}\" 은 설명/거부 문장이다. 번역문만 남겨라.")
+        }
     }
 }
 
@@ -806,8 +822,14 @@ mod tests {
             text: "좋아ー! こんにちは".to_string(),
         }]);
         assert!(msg.contains("id 3"), "missing id: {msg}");
-        assert!(msg.contains("좋아ー! こんにちは"), "missing offending text: {msg}");
-        assert!(msg.contains("한국어 발음"), "missing kana fix instruction: {msg}");
+        assert!(
+            msg.contains("좋아ー! こんにちは"),
+            "missing offending text: {msg}"
+        );
+        assert!(
+            msg.contains("한국어 발음"),
+            "missing kana fix instruction: {msg}"
+        );
     }
 
     #[test]
@@ -817,16 +839,29 @@ mod tests {
             text: "观望정도는...".to_string(),
         }]);
         assert!(msg.contains("id 1"), "missing id: {msg}");
-        assert!(msg.contains("观望정도는..."), "missing offending text: {msg}");
+        assert!(
+            msg.contains("观望정도는..."),
+            "missing offending text: {msg}"
+        );
         assert!(msg.contains("한자"), "missing hanja instruction: {msg}");
-        assert!(msg.contains("한글로만"), "missing hangul-only instruction: {msg}");
+        assert!(
+            msg.contains("한글로만"),
+            "missing hangul-only instruction: {msg}"
+        );
     }
 
     #[test]
     fn correction_message_invalid_json_asks_single_object() {
-        let msg = build_correction_message(&[ValidationIssue::InvalidJson("expected value".into())]);
-        assert!(msg.contains("JSON 객체 하나"), "missing single-object instruction: {msg}");
-        assert!(msg.contains("JSON 객체 하나만"), "missing single-object-only instruction: {msg}");
+        let msg =
+            build_correction_message(&[ValidationIssue::InvalidJson("expected value".into())]);
+        assert!(
+            msg.contains("JSON 객체 하나"),
+            "missing single-object instruction: {msg}"
+        );
+        assert!(
+            msg.contains("JSON 객체 하나만"),
+            "missing single-object-only instruction: {msg}"
+        );
     }
 
     #[test]
@@ -840,7 +875,10 @@ mod tests {
             msg.contains("문제 문자: 也, 好, 美"),
             "missing offending char list: {msg}"
         );
-        assert!(msg.contains("한글로만"), "missing hangul-only instruction: {msg}");
+        assert!(
+            msg.contains("한글로만"),
+            "missing hangul-only instruction: {msg}"
+        );
     }
 
     #[test]
@@ -875,9 +913,18 @@ mod tests {
             text: "색기를 드러내서 exposed 하세요".to_string(),
         }]);
         assert!(msg.contains("id 20"), "missing id: {msg}");
-        assert!(msg.contains("문제 단어: exposed"), "missing offending word: {msg}");
-        assert!(msg.contains("영문"), "missing english fix instruction: {msg}");
-        assert!(msg.contains("한국어"), "missing korean fix instruction: {msg}");
+        assert!(
+            msg.contains("문제 단어: exposed"),
+            "missing offending word: {msg}"
+        );
+        assert!(
+            msg.contains("영문"),
+            "missing english fix instruction: {msg}"
+        );
+        assert!(
+            msg.contains("한국어"),
+            "missing korean fix instruction: {msg}"
+        );
     }
 
     #[test]
@@ -887,6 +934,20 @@ mod tests {
             text: "kadar 하고 kadar".to_string(),
         });
         assert!(hint.contains("문제 단어: kadar, kadar"), "{hint}");
+    }
+
+    #[test]
+    fn issue_fix_hints_require_preserved_numbers_and_glossary_terms() {
+        let number = issue_fix_hint(&ValidationIssue::NumberMismatch {
+            id: 7,
+            text: "사람".into(),
+        });
+        let glossary = issue_fix_hint(&ValidationIssue::GlossaryMismatch {
+            id: 8,
+            term: "미사키".into(),
+        });
+        assert!(number.contains("숫자 값과 개수"), "{number}");
+        assert!(glossary.contains("미사키"), "{glossary}");
     }
 
     #[test]
@@ -922,11 +983,26 @@ mod tests {
             ValidationIssue::DuplicateId(8),
             ValidationIssue::EmptyTranslation(9),
         ]);
-        assert!(msg.contains("id 4") && msg.contains("90자"), "length: {msg}");
-        assert!(msg.contains("id 5") && msg.contains("설명입니다"), "refusal: {msg}");
-        assert!(msg.contains("id 6") && msg.contains("빠졌"), "missing: {msg}");
-        assert!(msg.contains("id 7") && msg.contains("삭제"), "unexpected: {msg}");
-        assert!(msg.contains("id 8") && msg.contains("중복"), "duplicate: {msg}");
+        assert!(
+            msg.contains("id 4") && msg.contains("90자"),
+            "length: {msg}"
+        );
+        assert!(
+            msg.contains("id 5") && msg.contains("설명입니다"),
+            "refusal: {msg}"
+        );
+        assert!(
+            msg.contains("id 6") && msg.contains("빠졌"),
+            "missing: {msg}"
+        );
+        assert!(
+            msg.contains("id 7") && msg.contains("삭제"),
+            "unexpected: {msg}"
+        );
+        assert!(
+            msg.contains("id 8") && msg.contains("중복"),
+            "duplicate: {msg}"
+        );
         assert!(msg.contains("id 9") && msg.contains("비어"), "empty: {msg}");
     }
 
@@ -948,7 +1024,10 @@ mod tests {
         let msg = build_correction_message(&[]);
         assert!(msg.contains("이전 응답에 문제가 있습니다"));
         assert!(msg.contains("JSON 객체 하나"));
-        assert!(msg.contains("{\"translations\""), "retry format missing: {msg}");
+        assert!(
+            msg.contains("{\"translations\""),
+            "retry format missing: {msg}"
+        );
     }
 
     #[test]

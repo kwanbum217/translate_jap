@@ -64,5 +64,60 @@ fn main() -> anyhow::Result<()> {
         fs::write(&path, encode_png(&rendered)?)?;
         println!("{} -> {}", name, path.display());
     }
+
+    // Paired visual evidence: the text region is smaller than a white bubble
+    // with a dark outline, so only the in-bubble margin is available to grow.
+    for (name, bubble_bbox, text) in [
+        (
+            "bubble_60x50",
+            BBox::new(100.0, 80.0, 160.0, 130.0),
+            "앗, 정말 좋아요",
+        ),
+        (
+            "bubble_80x70",
+            BBox::new(100.0, 80.0, 180.0, 150.0),
+            "기분이 좋아서 흐음",
+        ),
+    ] {
+        let mut background = RgbImage::from_pixel(320, 230, Rgb([35, 35, 35]));
+        let outline = BBox::new(
+            bubble_bbox.x1 - 10.0,
+            bubble_bbox.y1 - 10.0,
+            bubble_bbox.x2 + 10.0,
+            bubble_bbox.y2 + 10.0,
+        );
+        for y in outline.y1 as u32..outline.y2 as u32 {
+            for x in outline.x1 as u32..outline.x2 as u32 {
+                let border = x == outline.x1 as u32
+                    || x + 1 == outline.x2 as u32
+                    || y == outline.y1 as u32
+                    || y + 1 == outline.y2 as u32;
+                background.put_pixel(
+                    x,
+                    y,
+                    if border {
+                        Rgb([0, 0, 0])
+                    } else {
+                        Rgb([255, 255, 255])
+                    },
+                );
+            }
+        }
+        let regions = vec![RenderRegion {
+            bbox: bubble_bbox,
+            ko: text.to_string(),
+            class: RegionClass::Speech,
+            font_size: None,
+            bold: None,
+        }];
+        let mut before_opts = opts.clone();
+        before_opts.small_expand_max_px = 0.0;
+        for (suffix, render_opts) in [("before", &before_opts), ("after", &opts)] {
+            let rendered = render_page(&background, &regions, render_opts)?;
+            let path = out_dir.join(format!("{name}_{suffix}.png"));
+            fs::write(&path, encode_png(&rendered)?)?;
+            println!("{} -> {}", name, path.display());
+        }
+    }
     Ok(())
 }

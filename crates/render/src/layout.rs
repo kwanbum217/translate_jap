@@ -104,6 +104,70 @@ pub(crate) fn expand_bbox(
     )
 }
 
+/// Grow only into contiguous pixels accepted by the page's bright-background
+/// predicate, while retaining the geometry, neighbour, and page limits.
+pub(crate) fn bright_expand_bbox(
+    bbox: &BBox,
+    others: &[BBox],
+    page_w: f32,
+    page_h: f32,
+    caps: ExpandCaps,
+    mut is_bright: impl FnMut(u32, u32) -> bool,
+) -> BBox {
+    let candidate = expand_bbox(bbox, others, page_w, page_h, caps);
+    let (x1, y1, x2, y2) = (
+        bbox.x1.floor().max(0.0) as u32,
+        bbox.y1.floor().max(0.0) as u32,
+        bbox.x2.ceil().min(page_w).max(0.0) as u32,
+        bbox.y2.ceil().min(page_h).max(0.0) as u32,
+    );
+    let bright_strip = |axis: u8, step: u32, is_bright: &mut dyn FnMut(u32, u32) -> bool| -> bool {
+        match axis {
+            0 => (y1..y2).all(|y| is_bright(step, y)),
+            1 => (y1..y2).all(|y| is_bright(step, y)),
+            2 => (x1..x2).all(|x| is_bright(x, step)),
+            _ => (x1..x2).all(|x| is_bright(x, step)),
+        }
+    };
+    let mut left = bbox.x1;
+    let mut right = bbox.x2;
+    let mut top = bbox.y1;
+    let mut bottom = bbox.y2;
+    let max_left = (bbox.x1 - candidate.x1).ceil() as u32;
+    let max_right = (candidate.x2 - bbox.x2).ceil() as u32;
+    let max_top = (bbox.y1 - candidate.y1).ceil() as u32;
+    let max_bottom = (candidate.y2 - bbox.y2).ceil() as u32;
+    for offset in 0..max_left {
+        let x = x1.saturating_sub(offset + 1);
+        if !bright_strip(0, x, &mut is_bright) {
+            break;
+        }
+        left = (bbox.x1 - (offset + 1) as f32).max(candidate.x1);
+    }
+    for offset in 0..max_right {
+        let x = x2.saturating_add(offset);
+        if !bright_strip(1, x, &mut is_bright) {
+            break;
+        }
+        right = (bbox.x2 + (offset + 1) as f32).min(candidate.x2);
+    }
+    for offset in 0..max_top {
+        let y = y1.saturating_sub(offset + 1);
+        if !bright_strip(2, y, &mut is_bright) {
+            break;
+        }
+        top = (bbox.y1 - (offset + 1) as f32).max(candidate.y1);
+    }
+    for offset in 0..max_bottom {
+        let y = y2.saturating_add(offset);
+        if !bright_strip(3, y, &mut is_bright) {
+            break;
+        }
+        bottom = (bbox.y2 + (offset + 1) as f32).min(candidate.y2);
+    }
+    BBox::new(left, top, right, bottom)
+}
+
 /// Inset `area` by `padding`, keeping the result inside the page and at least
 /// one pixel wide/tall.
 ///
@@ -202,14 +266,28 @@ pub(crate) fn readable_floor(bbox: &BBox, regular: f32, small: f32) -> f32 {
     }
 }
 
+/// Page-relative floor for small bubbles, bounded by configured limits.
+pub(crate) fn small_readable_floor(
+    page_height: f32,
+    configured: f32,
+    page_ratio: f32,
+    minimum: f32,
+    maximum: f32,
+) -> f32 {
+    (page_height.max(0.0) * page_ratio.max(0.0))
+        .max(configured)
+        .clamp(minimum.max(1.0), maximum.max(minimum.max(1.0)))
+}
+
 /// Growth limits for one region. Small regions may grow further (up to
 /// `small_max_px` per side) so their text can reach the readability floor.
 pub(crate) fn expand_caps_for(bbox: &BBox, small_max_px: f32) -> ExpandCaps {
     if is_small_region(bbox) {
+        let max_px = small_max_px.max(0.0);
         ExpandCaps {
             ratio: 0.75,
-            min_px: 12.0,
-            max_px: small_max_px.max(0.0),
+            min_px: 12.0_f32.min(max_px),
+            max_px,
         }
     } else {
         ExpandCaps::default()
@@ -370,6 +448,51 @@ mod tests {
     }
 
     #[test]
+    fn small_readable_floor_scales_with_page_height_and_is_clamped() {
+        assert_eq!(small_readable_floor(1000.0, 18.0, 0.008, 20.0, 30.0), 20.0);
+        assert_eq!(small_readable_floor(2880.0, 18.0, 0.008, 20.0, 30.0), 23.04);
+        assert_eq!(small_readable_floor(10000.0, 18.0, 0.008, 20.0, 30.0), 30.0);
+    }
+
+    #[test]
+    fn bright_expansion_stops_at_dark_boundary_and_neighbour() {
+        let original = bbox(20.0, 20.0, 80.0, 70.0);
+        let neighbor = bbox(120.0, 20.0, 140.0, 70.0);
+        // White bubble interior ends at x=90 and y=80; black pixels form its border.
+        let expanded = bright_expand_bbox(
+            &original,
+            &[neighbor],
+            140.0,
+            120.0,
+            ExpandCaps {
+                ratio: 1.0,
+                min_px: 1.0,
+                max_px: 30.0,
+            },
+            |x, y| (20..=89).contains(&x) && (20..=79).contains(&y),
+        );
+        assert_eq!(expanded, bbox(20.0, 20.0, 90.0, 80.0));
+    }
+
+    #[test]
+    fn bright_expansion_never_crosses_page_or_dark_surroundings() {
+        let original = bbox(0.0, 0.0, 20.0, 15.0);
+        let expanded = bright_expand_bbox(
+            &original,
+            &[],
+            40.0,
+            30.0,
+            ExpandCaps {
+                ratio: 1.0,
+                min_px: 1.0,
+                max_px: 20.0,
+            },
+            |x, y| x < 25 && y < 18,
+        );
+        assert_eq!(expanded, bbox(0.0, 0.0, 25.0, 18.0));
+    }
+
+    #[test]
     fn small_region_expand_caps_are_wider_than_regular_growth() {
         let tiny = bbox(0.0, 0.0, 60.0, 50.0);
         let large = bbox(0.0, 0.0, 300.0, 200.0);
@@ -393,6 +516,16 @@ mod tests {
         assert_eq!(out.x2, 960.0 + 32.0);
         assert_eq!(out.y1, 1000.0 - 32.0);
         assert_eq!(out.y2, 1050.0 + 32.0);
+    }
+
+    #[test]
+    fn zero_small_region_growth_cap_disables_expansion() {
+        let tiny = bbox(20.0, 20.0, 80.0, 70.0);
+        assert_eq!(expand_caps_for(&tiny, 0.0).max_px, 0.0);
+        assert_eq!(
+            expand_bbox(&tiny, &[], 200.0, 200.0, expand_caps_for(&tiny, 0.0)),
+            tiny
+        );
     }
 
     #[test]

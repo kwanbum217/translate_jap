@@ -186,7 +186,7 @@ pub fn render_cache_key_for(
     let defaults = translate_jap_render::RenderOptions::default();
     // Bump the layout revision whenever rendering/layout behavior changes so
     // previously rendered pages are not served from stale render caches.
-    const RENDER_LAYOUT_REVISION: &str = "render-fit-v2";
+    const RENDER_LAYOUT_REVISION: &str = "render-fit-v3-original-preserve";
     let style_version = sha256_hex_str(&format!(
         "{}:{}:{}:{}:{}:{}:{}:{}:{}",
         RENDER_LAYOUT_REVISION,
@@ -381,7 +381,7 @@ fn white_fill_mask(image: &image::RgbImage, mask: &image::GrayImage) -> image::R
 
 /// Padding (page px) applied around a translated region when scoping the
 /// inpainting mask.
-const MASK_SCOPE_PAD: f32 = 6.0;
+const MASK_SCOPE_PAD: f32 = 2.0;
 
 /// Count non-zero mask pixels inside `bbox`, clamped to the mask bounds.
 /// An empty or fully out-of-page bbox counts 0.
@@ -407,10 +407,7 @@ fn mask_pixels_in_bbox(mask: &image::GrayImage, bbox: &BBox) -> u32 {
 ///
 /// Runs per region so unrelated regions keep their exact boxes, order and the
 /// cached `confidence` option (including `None`).
-fn split_cached_regions(
-    mask: &image::GrayImage,
-    regions: Vec<CachedRegion>,
-) -> Vec<CachedRegion> {
+fn split_cached_regions(mask: &image::GrayImage, regions: Vec<CachedRegion>) -> Vec<CachedRegion> {
     let mut out = Vec::with_capacity(regions.len());
     for r in regions {
         let text = ml::TextRegion {
@@ -447,7 +444,7 @@ fn translatable_boxes(regions: &[Region]) -> Vec<BBox> {
         .iter()
         .filter(|r| {
             r.jp.as_deref()
-                .map(|s| !s.trim().is_empty())
+                .map(|s| needs_translation(s))
                 .unwrap_or(false)
         })
         .map(|r| r.bbox)
@@ -479,7 +476,12 @@ const OCR_MAX_ELLIPSIS_RUN: usize = 3;
 fn normalize_ocr_text(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
-        .filter(|c| !matches!(c, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}' | '\u{feff}'))
+        .filter(|c| {
+            !matches!(
+                c,
+                '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}' | '\u{feff}'
+            )
+        })
         .collect();
     let mut out = String::with_capacity(cleaned.len());
     let mut chars = cleaned.chars().peekable();
@@ -505,12 +507,66 @@ fn normalize_ocr_text(raw: &str) -> String {
 
 /// Whether OCR text holds any translatable character.
 ///
-/// Letters and digits count (kana, kanji, Latin, digits); punctuation alone
-/// does not, and neither does the prolonged sound mark `ー` on its own, so
-/// `'・・・・・・・・'`, `'...'`, `'……'` and `'~~~'` are filtered out while
-/// `'っ'`, `'33'` and `'A1'` are kept.
-fn has_translatable_chars(s: &str) -> bool {
-    s.chars().any(|c| c.is_alphanumeric() && c != 'ー')
+/// True when OCR text contains Japanese kana/kanji or Latin letters.
+/// Numbers and punctuation alone are retained from the source image.
+fn needs_translation(s: &str) -> bool {
+    s.chars().any(|c| {
+        matches!(c as u32, 0x3041..=0x3096 | 0x30a1..=0x30fa | 0x31f0..=0x31ff | 0x4e00..=0x9fff)
+            || c.is_ascii_alphabetic()
+    })
+}
+
+fn translation_comparison_text(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+fn translation_matches_source(ko: &str, jp: &str) -> bool {
+    if ko.trim() == jp.trim() {
+        return true;
+    }
+    let ko = translation_comparison_text(ko);
+    let jp = translation_comparison_text(jp);
+    !ko.is_empty() && ko == jp
+}
+
+fn should_render_region(region: &Region) -> bool {
+    let Some(ko) = region.ko.as_deref().filter(|s| !s.trim().is_empty()) else {
+        return false;
+    };
+    !region
+        .jp
+        .as_deref()
+        .map(|jp| translation_matches_source(ko, jp))
+        .unwrap_or(false)
+}
+
+fn restore_unchanged_regions(
+    original: &image::RgbImage,
+    clean: &image::RgbImage,
+    regions: &[Region],
+) -> image::RgbImage {
+    let mut output = clean.clone();
+    let (width, height) = output.dimensions();
+    for region in regions.iter().filter(|r| {
+        r.ko.as_deref()
+            .zip(r.jp.as_deref())
+            .map(|(ko, jp)| translation_matches_source(ko, jp))
+            .unwrap_or(false)
+    }) {
+        let bbox = region.bbox.clamp(width as f32, height as f32);
+        let x1 = bbox.x1.floor().max(0.0) as u32;
+        let y1 = bbox.y1.floor().max(0.0) as u32;
+        let x2 = bbox.x2.ceil().min(width as f32).max(0.0) as u32;
+        let y2 = bbox.y2.ceil().min(height as f32).max(0.0) as u32;
+        for y in y1..y2 {
+            for x in x1..x2 {
+                if x < original.width() && y < original.height() {
+                    output.put_pixel(x, y, *original.get_pixel(x, y));
+                }
+            }
+        }
+    }
+    output
 }
 
 /// Restrict `mask` to `boxes` expanded by `pad` (clamped to the page), keeping
@@ -758,7 +814,7 @@ impl PageEngine {
                 .iter()
                 .filter(|r| {
                     r.jp.as_deref()
-                        .map(|s| !s.trim().is_empty())
+                        .map(|s| needs_translation(s))
                         .unwrap_or(false)
                 })
                 .count();
@@ -894,13 +950,13 @@ impl PageEngine {
                 } else {
                     Some(normalized)
                 };
-                // Symbol-only OCR output has nothing to translate: drop the
-                // Japanese text (and any stale Korean) so the region is skipped
+                // OCR output without kana, kanji or Latin letters needs no
+                // translation: drop the text (and any stale Korean) so skipped
                 // by translation, render and mask scoping. The original symbols
                 // stay untouched on the page because inpainting never covers it.
                 let symbol_only = jp
                     .as_deref()
-                    .map(|s| !has_translatable_chars(s))
+                    .map(|s| !needs_translation(s))
                     .unwrap_or(false);
                 let jp = if symbol_only { None } else { jp };
                 store.update_region(
@@ -952,7 +1008,9 @@ impl PageEngine {
 
         // 7. Typeset + save.
         let fresh_regions = store.list_regions(page_id)?;
-        timings.typeset_ms = self.render_and_save(&page, &fresh_regions, &clean).await?;
+        timings.typeset_ms = self
+            .render_and_save(&page, &fresh_regions, &image, &clean)
+            .await?;
         emit(
             events,
             JobEvent::PageRendered {
@@ -1103,11 +1161,7 @@ impl PageEngine {
         let target_positions: Vec<usize> = regions
             .iter()
             .enumerate()
-            .filter(|(_, r)| {
-                r.jp.as_deref()
-                    .map(|s| !s.trim().is_empty())
-                    .unwrap_or(false)
-            })
+            .filter(|(_, r)| r.jp.as_deref().map(needs_translation).unwrap_or(false))
             .map(|(i, _)| i)
             .collect();
         let mut cache_hit = false;
@@ -1238,6 +1292,7 @@ impl PageEngine {
         &self,
         page: &Page,
         regions: &[Region],
+        original: &image::RgbImage,
         clean: &image::RgbImage,
     ) -> Result<u64> {
         let start = Instant::now();
@@ -1245,10 +1300,10 @@ impl PageEngine {
         let render_regions: Vec<translate_jap_render::RenderRegion> = regions
             .iter()
             .filter_map(|r| {
-                let ko = r.ko.clone()?;
-                if ko.trim().is_empty() {
+                if !should_render_region(r) {
                     return None;
                 }
+                let ko = r.ko.clone()?;
                 Some(translate_jap_render::RenderRegion {
                     bbox: r.bbox,
                     ko,
@@ -1262,7 +1317,7 @@ impl PageEngine {
             font_path: cfg.font_path.clone(),
             ..translate_jap_render::RenderOptions::default()
         };
-        let clean_clone = clean.clone();
+        let clean_clone = restore_unchanged_regions(original, clean, regions);
         let (webp_bytes, thumb_bytes) =
             tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, Vec<u8>)> {
                 let rendered =
@@ -1585,7 +1640,8 @@ impl PageEngine {
             .clean_background(&image, &mask, &image_sha, false)
             .await?;
         let regions = self.store().list_regions(page_id)?;
-        self.render_and_save(&page, &regions, &clean).await?;
+        self.render_and_save(&page, &regions, &image, &clean)
+            .await?;
         self.store().get_page_detail(page_id)
     }
 
@@ -1664,11 +1720,7 @@ impl PageEngine {
                 let targets: Vec<Region> = detail
                     .regions
                     .iter()
-                    .filter(|r| {
-                        r.jp.as_deref()
-                            .map(|s| !s.trim().is_empty())
-                            .unwrap_or(false)
-                    })
+                    .filter(|r| r.jp.as_deref().map(needs_translation).unwrap_or(false))
                     .cloned()
                     .collect();
                 if targets.is_empty() {
@@ -2585,17 +2637,17 @@ mod tests {
     #[test]
     fn scope_mask_pad_is_clamped_to_page_bounds() {
         let mask = filled_mask(20, 20, &[(0, 0, 20, 20)]);
-        let scoped = scope_mask_to_regions(&mask, &[BBox::new(0.0, 0.0, 5.0, 5.0)], 6.0);
-        // Padded box (0,0,11,11) clamped into the page: 11x11 pixels.
-        assert_eq!(count_nonzero(&scoped), 11 * 11);
-        assert_eq!(scoped.get_pixel(10, 10).0[0], 255);
-        assert_eq!(scoped.get_pixel(11, 11).0[0], 0);
+        let scoped = scope_mask_to_regions(&mask, &[BBox::new(0.0, 0.0, 5.0, 5.0)], MASK_SCOPE_PAD);
+        // Padded box (0,0,7,7) clamped into the page: 7x7 pixels.
+        assert_eq!(count_nonzero(&scoped), 7 * 7);
+        assert_eq!(scoped.get_pixel(6, 6).0[0], 255);
+        assert_eq!(scoped.get_pixel(7, 7).0[0], 0);
     }
 
     #[test]
     fn scope_mask_without_targets_is_empty() {
         let mask = filled_mask(10, 10, &[(0, 0, 10, 10)]);
-        let scoped = scope_mask_to_regions(&mask, &[], 6.0);
+        let scoped = scope_mask_to_regions(&mask, &[], MASK_SCOPE_PAD);
         assert_eq!(count_nonzero(&scoped), 0);
     }
 
@@ -2665,14 +2717,60 @@ mod tests {
     #[test]
     fn symbol_only_ocr_text_is_not_translatable() {
         for s in ["・・・・・・・・", "...", "……", "~~~", "!", "ーー", "♪"] {
-            assert!(
-                !has_translatable_chars(s),
-                "{s:?} has no translatable character"
-            );
+            assert!(!needs_translation(s), "{s:?} has no translatable character");
         }
-        for s in ["っ", "33", "A1", "こんにちは", "ママ♪", "漢字"] {
-            assert!(has_translatable_chars(s), "{s:?} must stay translatable");
+        for s in ["っ", "A1", "こんにちは", "ママ♪", "漢字"] {
+            assert!(needs_translation(s), "{s:?} must stay translatable");
         }
+        assert!(!needs_translation("33"));
+    }
+
+    #[test]
+    fn needs_translation_requires_kana_kanji_or_latin_letters() {
+        for text in ["33", "123", "♪", "…", "!?", "ーー"] {
+            assert!(!needs_translation(text), "{text:?} must be preserved");
+        }
+        for text in ["はっ", "東京", "abc", "A1"] {
+            assert!(needs_translation(text), "{text:?} has translatable text");
+        }
+    }
+
+    #[test]
+    fn equal_translation_text_restores_original_pixels_and_is_not_rendered() {
+        let original = image::RgbImage::from_pixel(8, 8, image::Rgb([21, 32, 43]));
+        let clean = image::RgbImage::from_pixel(8, 8, image::Rgb([255, 255, 255]));
+        let region = core_region("p0", 0, "♪");
+        let mut same = region.clone();
+        same.bbox = BBox::new(1.0, 1.0, 5.0, 5.0);
+        same.jp = Some("♪".into());
+        same.ko = Some(" ♪ ".into());
+        let restored = restore_unchanged_regions(&original, &clean, &[same.clone()]);
+        assert_eq!(restored.get_pixel(3, 3).0, [21, 32, 43]);
+        assert_eq!(restored.get_pixel(7, 7).0, [255, 255, 255]);
+        assert!(!should_render_region(&same));
+        let changed = Region {
+            ko: Some("노래".into()),
+            ..same
+        };
+        assert!(should_render_region(&changed));
+    }
+
+    #[test]
+    fn matching_ignores_spacing_and_punctuation_but_not_text() {
+        assert!(translation_matches_source(" ♪ 33 ", "♪33"));
+        assert!(!translation_matches_source("노래", "♪"));
+        assert!(!translation_matches_source("abc", "abd"));
+    }
+
+    #[test]
+    fn mask_scope_uses_two_pixel_padding_and_clamps_edges() {
+        let mask = filled_mask(20, 20, &[(0, 0, 20, 20)]);
+        let scoped = scope_mask_to_regions(&mask, &[BBox::new(0.0, 0.0, 5.0, 5.0)], MASK_SCOPE_PAD);
+        assert_eq!(count_nonzero(&scoped), 7 * 7);
+        assert_eq!(scoped.get_pixel(6, 6).0[0], 255);
+        assert_eq!(scoped.get_pixel(7, 7).0[0], 0);
+        let empty = scope_mask_to_regions(&mask, &[], MASK_SCOPE_PAD);
+        assert_eq!(count_nonzero(&empty), 0);
     }
 
     #[test]
@@ -2681,14 +2779,14 @@ mod tests {
         // the only translated region is the page number '33'.
         let mask = filled_mask(100, 200, &[(0, 0, 100, 200)]);
         let number_region = BBox::new(10.0, 10.0, 30.0, 20.0);
-        let scoped = scope_mask_to_regions(&mask, &[number_region], 6.0);
+        let scoped = scope_mask_to_regions(&mask, &[number_region], MASK_SCOPE_PAD);
         assert_eq!(scoped.get_pixel(12, 12).0[0], 255, "'33' is kept");
         assert_eq!(
             scoped.get_pixel(80, 150).0[0],
             0,
             "author text far from the region must survive"
         );
-        assert_eq!(count_nonzero(&scoped), 32 * 22, "only the padded region");
+        assert_eq!(count_nonzero(&scoped), 24 * 14, "only the padded region");
     }
 
     #[test]
@@ -2963,10 +3061,17 @@ mod tests {
         let err = engine
             .process_page(&page.id, &PageOptions::default(), &CancellationToken::new())
             .await;
-        assert!(err.is_err(), "expected the unreachable LLM to fail: {err:?}");
+        assert!(
+            err.is_err(),
+            "expected the unreachable LLM to fail: {err:?}"
+        );
 
         let regions = store.list_regions(&page.id).unwrap();
-        assert_eq!(regions.len(), 2, "tall strip must become two regions: {regions:?}");
+        assert_eq!(
+            regions.len(),
+            2,
+            "tall strip must become two regions: {regions:?}"
+        );
         assert_eq!(regions[0].bbox, top);
         assert_eq!(regions[0].jp.as_deref(), Some("いち"));
         assert_eq!(regions[1].bbox, bottom);

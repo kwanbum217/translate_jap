@@ -43,7 +43,9 @@ pub fn spawn_mock(version_body: String, ps_body: String, chat_bodies: Vec<String
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { break };
-            let Some(req) = read_request(&stream) else { continue };
+            let Some(req) = read_request(&stream) else {
+                continue;
+            };
             req_seen.lock().unwrap().push(req.clone());
             let body = respond(&req, &version_body, &ps_body, &chat_queue);
             if write_response(&stream, &body).is_err() {
@@ -54,7 +56,12 @@ pub fn spawn_mock(version_body: String, ps_body: String, chat_bodies: Vec<String
     MockServer { addr, requests }
 }
 
-fn respond(req: &RawRequest, version_body: &str, ps_body: &str, chat_queue: &Arc<Mutex<Vec<String>>>) -> String {
+fn respond(
+    req: &RawRequest,
+    version_body: &str,
+    ps_body: &str,
+    chat_queue: &Arc<Mutex<Vec<String>>>,
+) -> String {
     match req.path.as_str() {
         "/api/version" => version_body.to_string(),
         "/api/ps" => ps_body.to_string(),
@@ -66,7 +73,10 @@ fn respond(req: &RawRequest, version_body: &str, ps_body: &str, chat_queue: &Arc
                     q.remove(0);
                     b
                 }
-                None => q.last().cloned().unwrap_or_else(|| "{\"error\":\"mock\"}".to_string()),
+                None => q
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| "{\"error\":\"mock\"}".to_string()),
             }
         }
         _ => "{}".to_string(),

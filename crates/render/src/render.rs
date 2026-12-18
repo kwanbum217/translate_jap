@@ -69,6 +69,7 @@ pub fn render_page(
             img_w,
             img_h,
             region.font_size,
+            Some(bright_expansion(&canvas, &bbox, &others, opts)),
             opts,
         );
 
@@ -257,6 +258,7 @@ fn plan_region(
     page_w: f32,
     page_h: f32,
     explicit_font_size: Option<f32>,
+    bright_expansion: Option<BBox>,
     opts: &RenderOptions,
 ) -> RegionPlan {
     let padding = opts.padding.max(0.0);
@@ -267,11 +269,14 @@ fn plan_region(
         .clamp(min_size, max_size);
     // Small regions (tiny bubbles) get a higher readability floor; the floor
     // never exceeds the requested size.
-    let floor = layout::readable_floor(
-        bbox,
-        opts.readable_min_font_size,
+    let small_floor = layout::small_readable_floor(
+        page_h,
         opts.small_readable_min_font_size,
+        opts.small_readable_page_height_ratio,
+        opts.small_readable_min_bound,
+        opts.small_readable_max_bound,
     );
+    let floor = layout::readable_floor(bbox, opts.readable_min_font_size, small_floor);
     let readable = floor.max(min_size).min(start);
 
     let base_inner = layout::inner_area(bbox, padding, page_w, page_h);
@@ -285,13 +290,15 @@ fn plan_region(
         opts,
     );
     let placement = if needs_room {
-        layout::expand_bbox(
-            bbox,
-            others,
-            page_w,
-            page_h,
-            layout::expand_caps_for(bbox, opts.small_expand_max_px),
-        )
+        bright_expansion.unwrap_or_else(|| {
+            layout::expand_bbox(
+                bbox,
+                others,
+                page_w,
+                page_h,
+                layout::expand_caps_for(bbox, opts.small_expand_max_px),
+            )
+        })
     } else {
         *bbox
     };
@@ -311,6 +318,30 @@ fn plan_region(
         inner,
         font_size,
     }
+}
+
+fn bright_expansion(
+    background: &RgbImage,
+    bbox: &BBox,
+    others: &[BBox],
+    opts: &RenderOptions,
+) -> BBox {
+    layout::bright_expand_bbox(
+        bbox,
+        others,
+        background.width() as f32,
+        background.height() as f32,
+        layout::expand_caps_for(bbox, opts.small_expand_max_px),
+        |x, y| {
+            let pixel = background
+                .get_pixel(
+                    x.min(background.width().saturating_sub(1)),
+                    y.min(background.height().saturating_sub(1)),
+                )
+                .0;
+            pixel[0] >= 240 && pixel[1] >= 240 && pixel[2] >= 240
+        },
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -741,6 +772,7 @@ mod tests {
             PAGE_W,
             PAGE_H,
             None,
+            None,
             opts,
         )
     }
@@ -758,7 +790,13 @@ mod tests {
             println!("skipping: test font not found");
             return;
         };
-        let floor = opts.small_readable_min_font_size;
+        let floor = layout::small_readable_floor(
+            PAGE_H,
+            opts.small_readable_min_font_size,
+            opts.small_readable_page_height_ratio,
+            opts.small_readable_min_bound,
+            opts.small_readable_max_bound,
+        );
         assert!(
             floor >= 16.0,
             "small floor must be at least 16px, got {floor}"

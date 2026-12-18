@@ -2,8 +2,8 @@ mod common;
 
 use common::spawn_mock;
 use translate_jap_llm::{
-    system_prompt, translate_page, ChatMessage, ChatOptions, LlmError, OllamaClient, PageInput,
-    RegionInput, ValidationIssue,
+    ChatMessage, ChatOptions, LlmError, OllamaClient, PageInput, RegionInput, ValidationIssue,
+    system_prompt, translate_page,
 };
 
 fn sample_input() -> PageInput {
@@ -98,11 +98,62 @@ async fn translate_page_request_uses_page_output_budget() {
     );
     let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
     let input = sample_input();
-    translate_page(&client, &input).await.expect("should succeed");
+    translate_page(&client, &input)
+        .await
+        .expect("should succeed");
     let body = chat_body_json(&mock.requests()[0]);
-    let num_predict = body["options"]["num_predict"].as_u64().expect("num_predict");
-    assert!(num_predict >= 4096, "page output budget too small: {num_predict}");
+    let num_predict = body["options"]["num_predict"]
+        .as_u64()
+        .expect("num_predict");
+    assert!(
+        num_predict >= 4096,
+        "page output budget too small: {num_predict}"
+    );
     assert_eq!(body["options"]["num_ctx"].as_u64(), Some(8192));
+}
+
+#[tokio::test]
+async fn translate_page_returns_normalized_korean_text() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![chat_response(
+            r#"{"translations":[{"id":0,"ko":"야・・・똥・・・"}]}"#,
+        )],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let translated = translate_page(&client, &sample_input())
+        .await
+        .expect("translation should pass");
+    assert_eq!(translated.translations[0].ko, "야…똥…");
+}
+
+#[tokio::test]
+async fn translate_page_retries_number_and_glossary_issues_with_required_hints() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![
+            chat_response(r#"{"translations":[{"id":0,"ko":"사람"},{"id":1,"ko":"그녀가 왔다"}]}"#),
+            chat_response(r#"{"translations":[{"id":0,"ko":"3명"},{"id":1,"ko":"미사키가 왔다"}]}"#),
+        ],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let input = PageInput {
+        regions: vec![
+            RegionInput { id: 0, jp: "3人".into(), class: "speech".into() },
+            RegionInput { id: 1, jp: "美咲が来た".into(), class: "speech".into() },
+        ],
+        glossary: vec![translate_jap_llm::GlossaryItem { src: "美咲".into(), dst: "미사키".into() }],
+        previous: Vec::new(),
+    };
+    let translated = translate_page(&client, &input).await.expect("corrected page should pass");
+    assert_eq!(translated.translations.iter().map(|t| t.ko.as_str()).collect::<Vec<_>>(), ["3명", "미사키가 왔다"]);
+    let retry_messages = message_contents(&mock.requests()[1]).join("\n");
+    assert!(retry_messages.contains("숫자 값과 개수"), "number fix hint missing: {retry_messages}");
+    assert!(retry_messages.contains("미사키"), "glossary fix hint missing: {retry_messages}");
 }
 
 #[tokio::test]
@@ -118,9 +169,13 @@ async fn translate_page_budget_floor_overrides_small_config() {
     cfg.num_predict = 1024;
     let client = OllamaClient::with_config(cfg);
     let input = sample_input();
-    translate_page(&client, &input).await.expect("should succeed");
+    translate_page(&client, &input)
+        .await
+        .expect("should succeed");
     let body = chat_body_json(&mock.requests()[0]);
-    let num_predict = body["options"]["num_predict"].as_u64().expect("num_predict");
+    let num_predict = body["options"]["num_predict"]
+        .as_u64()
+        .expect("num_predict");
     assert!(
         num_predict >= 4096,
         "configured 1024 must not shrink the page budget: {num_predict}"
@@ -140,9 +195,13 @@ async fn translate_page_budget_never_exceeds_num_ctx() {
     cfg.num_ctx = 2048;
     let client = OllamaClient::with_config(cfg);
     let input = sample_input();
-    translate_page(&client, &input).await.expect("should succeed");
+    translate_page(&client, &input)
+        .await
+        .expect("should succeed");
     let body = chat_body_json(&mock.requests()[0]);
-    let num_predict = body["options"]["num_predict"].as_u64().expect("num_predict");
+    let num_predict = body["options"]["num_predict"]
+        .as_u64()
+        .expect("num_predict");
     assert!(
         num_predict <= 2048,
         "num_predict must not exceed num_ctx: {num_predict}"
@@ -171,7 +230,10 @@ async fn translate_page_retry_success_uses_corrective_message_and_temperature_0_
 
     let reqs = mock.requests();
     assert_eq!(reqs.len(), 2);
-    assert!(reqs.iter().all(|r| r.path == "/api/chat" && r.method == "POST"));
+    assert!(
+        reqs.iter()
+            .all(|r| r.path == "/api/chat" && r.method == "POST")
+    );
 
     // First attempt: default temperature 0.2.
     let first = chat_body_json(&reqs[0]);
@@ -182,16 +244,18 @@ async fn translate_page_retry_success_uses_corrective_message_and_temperature_0_
 
     // The retry request must contain the corrective message.
     let contents = message_contents(&reqs[1]);
-    assert!(contents
-        .iter()
-        .any(|c| c.contains("이전 응답에 문제가 있습니다")));
-    assert!(contents
-        .iter()
-        .any(|c| c.contains("id 0: 번역이 빠졌다")));
+    assert!(
+        contents
+            .iter()
+            .any(|c| c.contains("이전 응답에 문제가 있습니다"))
+    );
+    assert!(contents.iter().any(|c| c.contains("id 0: 번역이 빠졌다")));
     // The first attempt's raw content is echoed as an assistant message.
-    assert!(contents
-        .iter()
-        .any(|c| c.contains(r#"{"translations":[]}"#)));
+    assert!(
+        contents
+            .iter()
+            .any(|c| c.contains(r#"{"translations":[]}"#))
+    );
 }
 
 #[tokio::test]
@@ -217,7 +281,11 @@ async fn translate_page_second_retry_success_uses_temperature_0_3() {
     assert_eq!(reqs.len(), 3);
     let temps: Vec<f64> = reqs
         .iter()
-        .map(|r| chat_body_json(r)["options"]["temperature"].as_f64().expect("temp"))
+        .map(|r| {
+            chat_body_json(r)["options"]["temperature"]
+                .as_f64()
+                .expect("temp")
+        })
         .collect();
     assert!((temps[0] - 0.2).abs() < 1e-6, "attempt 1 temp: {temps:?}");
     assert!((temps[1] - 0.1).abs() < 1e-6, "retry 1 temp: {temps:?}");
@@ -229,12 +297,18 @@ async fn translate_page_second_retry_success_uses_temperature_0_3() {
         .iter()
         .filter(|c| c.contains("이전 응답에 문제가 있습니다"))
         .count();
-    assert_eq!(corrections, 2, "expected two corrective messages: {contents:?}");
+    assert_eq!(
+        corrections, 2,
+        "expected two corrective messages: {contents:?}"
+    );
     let assistant_raws = contents
         .iter()
         .filter(|c| c.as_str() == r#"{"translations":[]}"#)
         .count();
-    assert_eq!(assistant_raws, 2, "expected two echoed raw responses: {contents:?}");
+    assert_eq!(
+        assistant_raws, 2,
+        "expected two echoed raw responses: {contents:?}"
+    );
 }
 
 #[tokio::test]
@@ -264,7 +338,11 @@ async fn translate_page_retry_failure_returns_validation_error_after_three_attem
             raw,
         } => {
             assert_eq!(attempts, 3);
-            assert!(issues.iter().any(|i| matches!(i, ValidationIssue::MissingId(0))));
+            assert!(
+                issues
+                    .iter()
+                    .any(|i| matches!(i, ValidationIssue::MissingId(0)))
+            );
             assert_eq!(raw, r#"{"translations":[]}"#);
         }
         other => panic!("expected LlmError::Validation, got {other:?}"),
@@ -328,11 +406,13 @@ async fn health_empty_ps_body_sets_error() {
     let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
     let health = client.health().await;
     assert!(!health.ok);
-    assert!(health
-        .error
-        .as_deref()
-        .unwrap_or_default()
-        .contains("ps decode"));
+    assert!(
+        health
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("ps decode")
+    );
 }
 
 #[tokio::test]
@@ -355,11 +435,13 @@ async fn health_invalid_version_body_sets_error() {
     let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
     let health = client.health().await;
     assert!(!health.ok);
-    assert!(health
-        .error
-        .as_deref()
-        .unwrap_or_default()
-        .contains("version decode"));
+    assert!(
+        health
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("version decode")
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -398,21 +480,26 @@ fn kos(out: &translate_jap_llm::TranslateOutcome) -> Vec<(i64, &str)> {
 }
 
 fn issue_ids(issues: &[ValidationIssue]) -> Vec<i64> {
-    issues
-        .iter()
-        .filter_map(|i| match i {
-            ValidationIssue::MissingId(id)
-            | ValidationIssue::UnexpectedId(id)
-            | ValidationIssue::DuplicateId(id)
-            | ValidationIssue::EmptyTranslation(id)
-            | ValidationIssue::JapaneseRemains { id, .. }
-            | ValidationIssue::ChineseMix { id, .. }
-            | ValidationIssue::LatinRemains { id, .. }
-            | ValidationIssue::TooLong { id, .. }
-            | ValidationIssue::RefusalOrExplanation { id, .. } => Some(*id),
-            ValidationIssue::InvalidJson(_) => None,
-        })
-        .collect()
+    let mut ids = Vec::new();
+    for id in issues.iter().filter_map(|i| match i {
+        ValidationIssue::MissingId(id)
+        | ValidationIssue::UnexpectedId(id)
+        | ValidationIssue::DuplicateId(id)
+        | ValidationIssue::EmptyTranslation(id)
+        | ValidationIssue::JapaneseRemains { id, .. }
+        | ValidationIssue::ChineseMix { id, .. }
+        | ValidationIssue::LatinRemains { id, .. }
+        | ValidationIssue::NumberMismatch { id, .. }
+        | ValidationIssue::GlossaryMismatch { id, .. }
+        | ValidationIssue::TooLong { id, .. }
+        | ValidationIssue::RefusalOrExplanation { id, .. } => Some(*id),
+        ValidationIssue::InvalidJson(_) => None,
+    }) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
 }
 
 fn temp_of(raw: &common::RawRequest) -> f64 {
@@ -445,7 +532,10 @@ async fn translate_page_partial_retry_merges_valid_ids_and_targets_only_failed_i
     assert_eq!(reqs.len(), 2);
     assert!((temp_of(&reqs[1]) - 0.1).abs() < 1e-6);
     let joined = message_contents(&reqs[1]).join("\n");
-    assert!(joined.contains("にばんめ"), "target id source missing: {joined}");
+    assert!(
+        joined.contains("にばんめ"),
+        "target id source missing: {joined}"
+    );
     assert!(
         !joined.contains("いちばんめ") && !joined.contains("さんばんめ"),
         "valid ids must not be repeated in the partial request: {joined}"
@@ -488,7 +578,10 @@ async fn translate_page_partial_retry_twice_then_success_uses_temperature_0_3() 
     assert!((temps[1] - 0.1).abs() < 1e-6, "temps: {temps:?}");
     assert!((temps[2] - 0.3).abs() < 1e-6, "temps: {temps:?}");
     let joined = message_contents(&reqs[2]).join("\n");
-    assert!(joined.contains("にばんめ"), "third request must target id 1: {joined}");
+    assert!(
+        joined.contains("にばんめ"),
+        "third request must target id 1: {joined}"
+    );
     assert!(
         !joined.contains("いちばんめ") && !joined.contains("さんばんめ"),
         "third request must not repeat valid ids: {joined}"
@@ -562,7 +655,10 @@ async fn translate_page_invalid_json_first_response_falls_back_to_full_page_retr
     let contents = message_contents(&reqs[1]);
     let joined = contents.join("\n");
     for jp in ["いちばんめ", "にばんめ", "さんばんめ"] {
-        assert!(joined.contains(jp), "full-page fallback must repeat {jp}: {joined}");
+        assert!(
+            joined.contains(jp),
+            "full-page fallback must repeat {jp}: {joined}"
+        );
     }
     assert!(
         contents.iter().any(|c| c == "sorry, no json"),
@@ -592,7 +688,10 @@ async fn translate_page_missing_id_retranslates_only_missing_id() {
     assert_eq!(out.attempts, 2);
     assert_eq!(kos(&out), vec![(0, "첫째"), (1, "둘째"), (2, "셋째")]);
     let joined = message_contents(&mock.requests()[1]).join("\n");
-    assert!(joined.contains("にばんめ"), "missing id source missing: {joined}");
+    assert!(
+        joined.contains("にばんめ"),
+        "missing id source missing: {joined}"
+    );
     assert!(
         !joined.contains("いちばんめ") && !joined.contains("さんばんめ"),
         "valid ids must not be repeated: {joined}"
@@ -641,7 +740,10 @@ async fn translate_page_partial_response_missing_requested_id_retries_again() {
     assert_eq!(out.attempts, 3);
     assert_eq!(kos(&out), vec![(0, "첫째"), (1, "둘째"), (2, "셋째")]);
     let joined = message_contents(&mock.requests()[2]).join("\n");
-    assert!(joined.contains("にばんめ"), "third request must target id 1: {joined}");
+    assert!(
+        joined.contains("にばんめ"),
+        "third request must target id 1: {joined}"
+    );
 }
 
 #[tokio::test]
@@ -664,7 +766,10 @@ async fn translate_page_duplicate_id_is_retranslated() {
     assert_eq!(out.attempts, 2);
     assert_eq!(kos(&out), vec![(0, "첫째2"), (1, "둘째"), (2, "셋째")]);
     let joined = message_contents(&mock.requests()[1]).join("\n");
-    assert!(joined.contains("いちばんめ"), "duplicate id source missing: {joined}");
+    assert!(
+        joined.contains("いちばんめ"),
+        "duplicate id source missing: {joined}"
+    );
     assert!(
         !joined.contains("にばんめ") && !joined.contains("さんばんめ"),
         "valid ids must not be repeated: {joined}"
@@ -701,18 +806,38 @@ async fn translate_page_rescue_after_three_failures_merges_single_id() {
 
     let reqs = mock.requests();
     assert_eq!(reqs.len(), 4);
-    assert!((temp_of(&reqs[3]) - 0.5).abs() < 1e-6, "rescue temp: {}", temp_of(&reqs[3]));
+    assert!(
+        (temp_of(&reqs[3]) - 0.5).abs() < 1e-6,
+        "rescue temp: {}",
+        temp_of(&reqs[3])
+    );
     let contents = message_contents(&reqs[3]);
-    assert_eq!(contents[0], system_prompt(), "system prompt must stay byte-identical");
+    assert_eq!(
+        contents[0],
+        system_prompt(),
+        "system prompt must stay byte-identical"
+    );
     let joined = contents.join("\n");
-    assert!(joined.contains("[단일 항목 재번역]"), "rescue marker missing: {joined}");
-    assert!(joined.contains("にばんめ"), "target source missing: {joined}");
+    assert!(
+        joined.contains("[단일 항목 재번역]"),
+        "rescue marker missing: {joined}"
+    );
+    assert!(
+        joined.contains("にばんめ"),
+        "target source missing: {joined}"
+    );
     assert!(
         !joined.contains("いちばんめ") && !joined.contains("さんばんめ"),
         "rescue must not include other regions: {joined}"
     );
-    assert!(joined.contains("观望또또..."), "previous bad translation missing: {joined}");
-    assert!(joined.contains("이전과 다른"), "no-different-translation rule missing: {joined}");
+    assert!(
+        joined.contains("观望또또..."),
+        "previous bad translation missing: {joined}"
+    );
+    assert!(
+        joined.contains("이전과 다른"),
+        "no-different-translation rule missing: {joined}"
+    );
     let body = chat_body_json(&reqs[3]);
     assert_eq!(body["options"]["num_ctx"].as_u64(), Some(8192));
     assert!(
@@ -753,9 +878,18 @@ async fn translate_page_rescue_second_temperature_then_success() {
     assert!((temps[3] - 0.5).abs() < 1e-6, "temps: {temps:?}");
     assert!((temps[4] - 0.7).abs() < 1e-6, "temps: {temps:?}");
     let second_rescue = message_contents(&reqs[4]).join("\n");
-    assert!(second_rescue.contains("观望나..."), "page raw missing: {second_rescue}");
-    assert!(second_rescue.contains("观望다..."), "first rescue bad answer missing: {second_rescue}");
-    assert!(second_rescue.contains("두 번째"), "second rescue must say it is a second try: {second_rescue}");
+    assert!(
+        second_rescue.contains("观望나..."),
+        "page raw missing: {second_rescue}"
+    );
+    assert!(
+        second_rescue.contains("观望다..."),
+        "first rescue bad answer missing: {second_rescue}"
+    );
+    assert!(
+        second_rescue.contains("두 번째"),
+        "second rescue must say it is a second try: {second_rescue}"
+    );
 }
 
 #[tokio::test]
@@ -800,15 +934,9 @@ async fn translate_page_rescue_partial_id_success_still_errors_without_partial_r
         v,
         p,
         vec![
-            chat_response(
-                r#"{"translations":[{"id":0,"ko":"观望하나"},{"id":1,"ko":"观望둘"}]}"#,
-            ),
-            chat_response(
-                r#"{"translations":[{"id":0,"ko":"观望가"},{"id":1,"ko":"观望나"}]}"#,
-            ),
-            chat_response(
-                r#"{"translations":[{"id":0,"ko":"观望다"},{"id":1,"ko":"观望라"}]}"#,
-            ),
+            chat_response(r#"{"translations":[{"id":0,"ko":"观望하나"},{"id":1,"ko":"观望둘"}]}"#),
+            chat_response(r#"{"translations":[{"id":0,"ko":"观望가"},{"id":1,"ko":"观望나"}]}"#),
+            chat_response(r#"{"translations":[{"id":0,"ko":"观望다"},{"id":1,"ko":"观望라"}]}"#),
             chat_response(r#"{"translations":[{"id":0,"ko":"첫째"}]}"#),
             chat_response(r#"{"translations":[{"id":1,"ko":"观望마"}]}"#),
             chat_response(r#"{"translations":[{"id":1,"ko":"观望바"}]}"#),
@@ -895,9 +1023,15 @@ async fn translate_page_rescue_calls_are_capped_per_page() {
         .await
         .expect_err("rescue cap leaves ids invalid");
     match err {
-        LlmError::Validation { attempts, issues, .. } => {
+        LlmError::Validation {
+            attempts, issues, ..
+        } => {
             assert_eq!(attempts, 3);
-            assert_eq!(issue_ids(&issues), vec![0, 1, 2, 3, 4], "issues: {issues:?}");
+            assert_eq!(
+                issue_ids(&issues),
+                vec![0, 1, 2, 3, 4],
+                "issues: {issues:?}"
+            );
         }
         other => panic!("expected LlmError::Validation, got {other:?}"),
     }
@@ -940,8 +1074,14 @@ async fn translate_page_latin_remains_is_retried_as_partial_with_word_hint() {
     let reqs = mock.requests();
     assert_eq!(reqs.len(), 2);
     let retry = message_contents(&reqs[1]).join("\n");
-    assert!(retry.contains("문제 단어: exposed"), "latin word hint missing: {retry}");
-    assert!(retry.contains("영문"), "latin fix instruction missing: {retry}");
+    assert!(
+        retry.contains("문제 단어: exposed"),
+        "latin word hint missing: {retry}"
+    );
+    assert!(
+        retry.contains("영문"),
+        "latin fix instruction missing: {retry}"
+    );
 }
 
 #[tokio::test]
@@ -976,9 +1116,18 @@ async fn translate_page_rescue_third_temperature_then_success_uses_0_9() {
         assert!((got - w).abs() < 1e-6, "temps: {temps:?}");
     }
     let third_rescue = message_contents(&reqs[5]).join("\n");
-    assert!(third_rescue.contains("rescue 3/3"), "budget marker missing: {third_rescue}");
-    assert!(third_rescue.contains("세 번째"), "third try marker missing: {third_rescue}");
-    assert!(third_rescue.contains("观望라..."), "second rescue bad answer missing: {third_rescue}");
+    assert!(
+        third_rescue.contains("rescue 3/3"),
+        "budget marker missing: {third_rescue}"
+    );
+    assert!(
+        third_rescue.contains("세 번째"),
+        "third try marker missing: {third_rescue}"
+    );
+    assert!(
+        third_rescue.contains("观望라..."),
+        "second rescue bad answer missing: {third_rescue}"
+    );
 }
 
 #[tokio::test]
@@ -1006,5 +1155,8 @@ async fn translate_page_rescue_sees_rejected_answers_from_earlier_attempts() {
     // The first rescue must list the id 0 answer rejected on attempt 1 even
     // though the later page answers omitted id 0 entirely.
     let rescue = message_contents(&reqs[3]).join("\n");
-    assert!(rescue.contains("观望첫"), "earlier rejected answer missing: {rescue}");
+    assert!(
+        rescue.contains("观望첫"),
+        "earlier rejected answer missing: {rescue}"
+    );
 }

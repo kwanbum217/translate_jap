@@ -7,16 +7,16 @@ mod client;
 mod prompt;
 mod validate;
 
-pub use client::{translate_page, LlmConfig, OllamaClient};
+pub use client::{LlmConfig, OllamaClient, translate_page};
 pub use prompt::{
     build_messages, cache_key, match_glossary, system_prompt, translation_json_schema,
 };
-pub use validate::{validate_response, validate_response_for_input, ValidationIssue};
+pub use validate::{ValidationIssue, validate_response, validate_response_for_input};
 
 use serde::{Deserialize, Serialize};
 
 /// Prompt/schema version used in cache keys.
-pub const PROMPT_VERSION: &str = "v3";
+pub const PROMPT_VERSION: &str = "v4";
 
 /// Chat message sent to Ollama.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,18 +299,33 @@ mod contract_tests {
         let mut other_ctx = base.clone();
         other_ctx.previous = vec!["전혀 다른 문맥".into()];
         // 같은 입력이면 직전 문맥이 달라도 캐시 키는 같아야 한다.
-        assert_eq!(cache_key("model-a", &with_ctx), cache_key("model-a", &other_ctx));
+        assert_eq!(
+            cache_key("model-a", &with_ctx),
+            cache_key("model-a", &other_ctx)
+        );
         assert_eq!(cache_key("model-a", &base), cache_key("model-a", &with_ctx));
         // 프롬프트 품질을 위해 previous 는 사용자 메시지에 그대로 들어간다.
         let msgs = build_messages(&with_ctx);
         let user = &msgs[1].content;
-        assert!(user.contains("이전 대사A"), "previous context missing from prompt: {user}");
-        assert!(user.contains("이전 대사B"), "previous context missing from prompt: {user}");
+        assert!(
+            user.contains("이전 대사A"),
+            "previous context missing from prompt: {user}"
+        );
+        assert!(
+            user.contains("이전 대사B"),
+            "previous context missing from prompt: {user}"
+        );
         // 캐시 키 민감도(모델/영역/용어집)는 그대로 유지된다.
-        assert_ne!(cache_key("model-a", &with_ctx), cache_key("model-b", &with_ctx));
+        assert_ne!(
+            cache_key("model-a", &with_ctx),
+            cache_key("model-b", &with_ctx)
+        );
         let mut jp_changed = with_ctx.clone();
         jp_changed.regions[0].jp = "走れ！".into();
-        assert_ne!(cache_key("model-a", &with_ctx), cache_key("model-a", &jp_changed));
+        assert_ne!(
+            cache_key("model-a", &with_ctx),
+            cache_key("model-a", &jp_changed)
+        );
     }
 
     #[test]
@@ -398,54 +413,60 @@ mod contract_tests {
     fn validate_rejects_missing_id() {
         let content = r#"{"translations":[{"id":0,"ko":"안녕"}]}"#;
         let err = validate_response(content, &[0, 1]).unwrap_err();
-        assert!(err
-            .iter()
-            .any(|e| matches!(e, ValidationIssue::MissingId(1))));
+        assert!(
+            err.iter()
+                .any(|e| matches!(e, ValidationIssue::MissingId(1)))
+        );
     }
 
     #[test]
     fn validate_rejects_extra_id() {
         let content = r#"{"translations":[{"id":0,"ko":"안녕"},{"id":2,"ko":"덤"}]}"#;
         let err = validate_response(content, &[0]).unwrap_err();
-        assert!(err
-            .iter()
-            .any(|e| matches!(e, ValidationIssue::UnexpectedId(2))));
+        assert!(
+            err.iter()
+                .any(|e| matches!(e, ValidationIssue::UnexpectedId(2)))
+        );
     }
 
     #[test]
     fn validate_rejects_duplicate_id() {
         let content = r#"{"translations":[{"id":0,"ko":"안녕"},{"id":0,"ko":"또"}]}"#;
         let err = validate_response(content, &[0]).unwrap_err();
-        assert!(err
-            .iter()
-            .any(|e| matches!(e, ValidationIssue::DuplicateId(0))));
+        assert!(
+            err.iter()
+                .any(|e| matches!(e, ValidationIssue::DuplicateId(0)))
+        );
     }
 
     #[test]
     fn validate_rejects_empty() {
         let content = r#"{"translations":[{"id":0,"ko":"   "}]}"#;
         let err = validate_response(content, &[0]).unwrap_err();
-        assert!(err
-            .iter()
-            .any(|e| matches!(e, ValidationIssue::EmptyTranslation(0))));
+        assert!(
+            err.iter()
+                .any(|e| matches!(e, ValidationIssue::EmptyTranslation(0)))
+        );
     }
 
     #[test]
     fn validate_rejects_japanese_kana_remains() {
         let content2 = r#"{"translations":[{"id":0,"ko":"도망쳐よ"}]}"#;
         let err = validate_response(content2, &[0]).unwrap_err();
-        assert!(err
-            .iter()
-            .any(|e| matches!(e, ValidationIssue::JapaneseRemains { id: 0, .. })));
+        assert!(
+            err.iter()
+                .any(|e| matches!(e, ValidationIssue::JapaneseRemains { id: 0, .. }))
+        );
     }
 
     #[test]
     fn validate_rejects_chinese_mix() {
         let content = r#"{"translations":[{"id":0,"ko":"逃走吧"}]}"#;
         let err = validate_response(content, &[0]).unwrap_err();
-        assert!(err
-            .iter()
-            .any(|e| matches!(e, ValidationIssue::ChineseMix { id: 0, .. })));
+        assert!(
+            err.iter()
+                .any(|e| matches!(e, ValidationIssue::ChineseMix { id: 0, .. }))
+        );
     }
 
     #[test]
@@ -453,23 +474,26 @@ mod contract_tests {
         let long = "가".repeat(81);
         let content = format!("{{\"translations\":[{{\"id\":0,\"ko\":\"{}\"}}]}}", long);
         let err = validate_response(&content, &[0]).unwrap_err();
-        assert!(err
-            .iter()
-            .any(|e| matches!(e, ValidationIssue::TooLong { id: 0, .. })));
+        assert!(
+            err.iter()
+                .any(|e| matches!(e, ValidationIssue::TooLong { id: 0, .. }))
+        );
     }
 
     #[test]
     fn validate_rejects_refusal_or_explanation() {
         let content = r#"{"translations":[{"id":0,"ko":"번역: 도망쳐"}]}"#;
         let err = validate_response(content, &[0]).unwrap_err();
-        assert!(err
-            .iter()
-            .any(|e| matches!(e, ValidationIssue::RefusalOrExplanation { id: 0, .. })));
+        assert!(
+            err.iter()
+                .any(|e| matches!(e, ValidationIssue::RefusalOrExplanation { id: 0, .. }))
+        );
         let content2 = r#"{"translations":[{"id":0,"ko":"도망쳐\n설명입니다"}]}"#;
         let err2 = validate_response(content2, &[0]).unwrap_err();
-        assert!(err2
-            .iter()
-            .any(|e| matches!(e, ValidationIssue::RefusalOrExplanation { id: 0, .. })));
+        assert!(
+            err2.iter()
+                .any(|e| matches!(e, ValidationIssue::RefusalOrExplanation { id: 0, .. }))
+        );
     }
 
     #[test]
@@ -483,9 +507,10 @@ mod contract_tests {
     #[test]
     fn validate_rejects_invalid_json() {
         let err = validate_response("{not json", &[0]).unwrap_err();
-        assert!(err
-            .iter()
-            .any(|e| matches!(e, ValidationIssue::InvalidJson(_))));
+        assert!(
+            err.iter()
+                .any(|e| matches!(e, ValidationIssue::InvalidJson(_)))
+        );
     }
 
     #[test]
@@ -502,9 +527,10 @@ mod contract_tests {
         let long = "가".repeat(81);
         let content = format!("{{\"translations\":[{{\"id\":0,\"ko\":\"{}\"}}]}}", long);
         let err = validate_response_for_input(&content, &input).unwrap_err();
-        assert!(err
-            .iter()
-            .any(|e| matches!(e, ValidationIssue::TooLong { id: 0, len: 81 })));
+        assert!(
+            err.iter()
+                .any(|e| matches!(e, ValidationIssue::TooLong { id: 0, len: 81 }))
+        );
 
         let input2 = PageInput {
             regions: vec![RegionInput {
@@ -591,7 +617,10 @@ mod contract_tests {
             eprintln!("id={} ko={}", t.id, t.ko);
         }
         if let Some(u) = &out.usage {
-            eprintln!("prompt_eval_count={:?} eval_count={:?} total_duration_ns={:?} eval_duration_ns={:?}", u.prompt_eval_count, u.eval_count, u.total_duration_ns, u.eval_duration_ns);
+            eprintln!(
+                "prompt_eval_count={:?} eval_count={:?} total_duration_ns={:?} eval_duration_ns={:?}",
+                u.prompt_eval_count, u.eval_count, u.total_duration_ns, u.eval_duration_ns
+            );
         }
         assert_eq!(out.translations.len(), 3);
         assert!(out.translations.iter().all(|t| !t.ko.trim().is_empty()));

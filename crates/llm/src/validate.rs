@@ -10,12 +10,35 @@ pub enum ValidationIssue {
     UnexpectedId(i64),
     DuplicateId(i64),
     EmptyTranslation(i64),
-    JapaneseRemains { id: i64, text: String },
-    ChineseMix { id: i64, text: String },
-    TooLong { id: i64, len: usize },
-    RefusalOrExplanation { id: i64, text: String },
+    JapaneseRemains {
+        id: i64,
+        text: String,
+    },
+    ChineseMix {
+        id: i64,
+        text: String,
+    },
+    TooLong {
+        id: i64,
+        len: usize,
+    },
+    RefusalOrExplanation {
+        id: i64,
+        text: String,
+    },
     /// An ASCII Latin word of 4+ letters left in the Korean text (`exposed`, `kadar`).
-    LatinRemains { id: i64, text: String },
+    LatinRemains {
+        id: i64,
+        text: String,
+    },
+    NumberMismatch {
+        id: i64,
+        text: String,
+    },
+    GlossaryMismatch {
+        id: i64,
+        term: String,
+    },
 }
 
 impl std::fmt::Display for ValidationIssue {
@@ -41,6 +64,12 @@ impl std::fmt::Display for ValidationIssue {
             ValidationIssue::LatinRemains { id, text } => {
                 write!(f, "latin remains in id {id}: {text}")
             }
+            ValidationIssue::NumberMismatch { id, text } => {
+                write!(f, "number mismatch in id {id}: {text}")
+            }
+            ValidationIssue::GlossaryMismatch { id, term } => {
+                write!(f, "glossary term missing in id {id}: {term}")
+            }
         }
     }
 }
@@ -60,7 +89,7 @@ pub fn validate_response(
     expected_ids: &[i64],
 ) -> Result<Vec<Translation>, Vec<ValidationIssue>> {
     let empty: std::collections::BTreeMap<i64, String> = std::collections::BTreeMap::new();
-    validate_response_inner(content, expected_ids, &empty)
+    validate_response_inner(content, expected_ids, &empty, &[])
 }
 
 /// Parse and validate a model response using per-region JP text for length checks.
@@ -73,15 +102,16 @@ pub fn validate_response_for_input(
         jp_by_id.insert(r.id, r.jp.clone());
     }
     let expected: Vec<i64> = input.regions.iter().map(|r| r.id).collect();
-    validate_response_inner(content, &expected, &jp_by_id)
+    validate_response_inner(content, &expected, &jp_by_id, &input.glossary)
 }
 
 fn validate_response_inner(
     content: &str,
     expected_ids: &[i64],
     jp_by_id: &std::collections::BTreeMap<i64, String>,
+    glossary: &[crate::GlossaryItem],
 ) -> Result<Vec<Translation>, Vec<ValidationIssue>> {
-    let v = validate_partial(content, expected_ids, jp_by_id, true);
+    let v = validate_partial(content, expected_ids, jp_by_id, glossary, true);
     if !v.issues.is_empty() {
         return Err(v.issues);
     }
@@ -122,9 +152,7 @@ fn parse_translations(content: &str) -> Result<Vec<Translation>, Vec<ValidationI
 /// Used to show a rescue request the translation the model already produced and
 /// must not repeat. Duplicates keep the first occurrence; unparseable content
 /// yields an empty map (the rescue still runs with the issue hints).
-pub(crate) fn translations_by_id(
-    content: &str,
-) -> std::collections::BTreeMap<i64, String> {
+pub(crate) fn translations_by_id(content: &str) -> std::collections::BTreeMap<i64, String> {
     let mut out = std::collections::BTreeMap::new();
     if let Ok(items) = parse_translations(content) {
         for item in items {
@@ -145,6 +173,7 @@ pub(crate) fn validate_partial(
     content: &str,
     requested_ids: &[i64],
     jp_by_id: &std::collections::BTreeMap<i64, String>,
+    glossary: &[crate::GlossaryItem],
     report_unexpected: bool,
 ) -> PartialValidation {
     let items = match parse_translations(content) {
@@ -153,7 +182,7 @@ pub(crate) fn validate_partial(
             return PartialValidation {
                 accepted: std::collections::BTreeMap::new(),
                 issues,
-            }
+            };
         }
     };
 
@@ -183,14 +212,13 @@ pub(crate) fn validate_partial(
         }
     }
 
-    let mut accepted: std::collections::BTreeMap<i64, String> =
-        std::collections::BTreeMap::new();
+    let mut accepted: std::collections::BTreeMap<i64, String> = std::collections::BTreeMap::new();
     for id in requested_ids {
         let Some(ko_raw) = by_id.get(id) else {
             continue;
         };
         let mut bad = duplicated.contains(id);
-        let ko = ko_raw.trim().to_string();
+        let ko = normalize_ko_text(ko_raw.trim());
         if ko.is_empty() {
             issues.push(ValidationIssue::EmptyTranslation(*id));
             continue;
@@ -215,6 +243,28 @@ pub(crate) fn validate_partial(
                 text: ko.clone(),
             });
             bad = true;
+        }
+        if let Some(jp) = jp_by_id.get(id) {
+            let source_numbers = digit_sequences(jp);
+            if !source_numbers.is_empty() && digit_sequences(&ko) != source_numbers {
+                issues.push(ValidationIssue::NumberMismatch {
+                    id: *id,
+                    text: ko.clone(),
+                });
+                bad = true;
+            }
+            for item in glossary
+                .iter()
+                .filter(|g| !g.src.is_empty() && jp.contains(&g.src))
+            {
+                if !item.dst.is_empty() && !ko.contains(&item.dst) {
+                    issues.push(ValidationIssue::GlossaryMismatch {
+                        id: *id,
+                        term: item.dst.clone(),
+                    });
+                    bad = true;
+                }
+            }
         }
         // 1 char => floor limit 80 when the JP text is unknown.
         let jp_for_limit = jp_by_id.get(id).map(String::as_str).unwrap_or(" ");
@@ -244,6 +294,71 @@ pub(crate) fn validate_partial(
         accepted,
         issues: uniq,
     }
+}
+
+/// Normalize known Japanese typography artifacts while preserving intentional Korean
+/// punctuation, ASCII ellipses, symbols, digits, Latin abbreviations, and other text.
+/// Two or more Japanese middle dots become `…`; a single one becomes `·`. A prolonged
+/// sound mark adjacent to Hangul is removed. Number validation compares digit sequences
+/// (ASCII/fullwidth digits normalized to ASCII); Korean number words are not accepted.
+pub(crate) fn normalize_ko_text(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '・' {
+            let start = i;
+            while i < chars.len() && chars[i] == '・' {
+                i += 1;
+            }
+            out.push_str(if i - start >= 2 { "…" } else { "·" });
+            continue;
+        }
+        if chars[i] == 'ー' {
+            let mut before = i;
+            while before > 0 && chars[before - 1] == 'ー' {
+                before -= 1;
+            }
+            let mut after = i + 1;
+            while after < chars.len() && chars[after] == 'ー' {
+                after += 1;
+            }
+            let prev = before > 0 && is_hangul(chars[before - 1]);
+            let next = after < chars.len() && is_hangul(chars[after]);
+            if prev || next {
+                i += 1;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn is_hangul(c: char) -> bool {
+    matches!(c, '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{ac00}'..='\u{d7af}')
+}
+
+fn digit_sequences(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for c in text.chars() {
+        let digit = match c {
+            '0'..='9' => Some(c),
+            '\u{ff10}'..='\u{ff19}' => char::from_u32(c as u32 - 0xff10 + '0' as u32),
+            _ => None,
+        };
+        if let Some(d) = digit {
+            current.push(d);
+        } else if !current.is_empty() {
+            out.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
 }
 
 /// JP-aware length validation used by `translate_page`.
@@ -455,6 +570,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn korean_typography_normalization_contract_table() {
+        let cases = [
+            ("야・・・똥・・・", "야…똥…"),
+            ("좋아ー♪", "좋아♪"),
+            ("우와ーー", "우와"),
+            ("어…", "어…"),
+            ("♪♡…", "♪♡…"),
+            ("......", "......"),
+            ("숫자 33, ２ OK A1", "숫자 33, ２ OK A1"),
+            ("・", "·"),
+            ("", ""),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(normalize_ko_text(source), expected, "source={source:?}");
+        }
+        for (source, _) in cases {
+            assert_eq!(
+                normalize_ko_text(&normalize_ko_text(source)),
+                normalize_ko_text(source)
+            );
+        }
+    }
+
+    #[test]
+    fn validation_normalizes_text_and_rejects_number_and_glossary_mismatches() {
+        let mk_input = |jp: &str, glossary: Vec<crate::GlossaryItem>| crate::PageInput {
+            regions: vec![crate::RegionInput {
+                id: 0,
+                jp: jp.into(),
+                class: "speech".into(),
+            }],
+            glossary,
+            previous: Vec::new(),
+        };
+        let run = |input: &crate::PageInput, ko: &str| {
+            validate_response_for_input(
+                &format!(
+                    r#"{{"translations":[{{"id":0,"ko":{}}}]}}"#,
+                    serde_json::to_string(ko).unwrap()
+                ),
+                input,
+            )
+        };
+        let glossary = vec![crate::GlossaryItem {
+            src: "美咲".into(),
+            dst: "미사키".into(),
+        }];
+        assert!(run(&mk_input("美咲が来た", glossary.clone()), "미사키가 왔다").is_ok());
+        assert!(
+            matches!(run(&mk_input("美咲が来た", glossary), "그녀가 왔다"), Err(issues) if issues.iter().any(|i| matches!(i, ValidationIssue::GlossaryMismatch { id: 0, term } if term == "미사키")))
+        );
+        assert!(
+            matches!(run(&mk_input("3人", vec![]), "사람"), Err(issues) if issues.iter().any(|i| matches!(i, ValidationIssue::NumberMismatch { id: 0, .. })))
+        );
+        assert!(run(&mk_input("3人", vec![]), "3명").is_ok());
+        assert!(run(&mk_input("３人", vec![]), "3명").is_ok());
+        assert!(run(&mk_input("人", vec![]), "사람").is_ok());
+        let normalized = run(&mk_input("歓声", vec![]), "야・・・똥・・・").unwrap();
+        assert_eq!(normalized[0].ko, "야…똥…");
+    }
+
+    #[test]
     fn extract_plain_json() {
         let c = r#"{"translations":[{"id":0,"ko":"안녕"}]}"#;
         assert!(extract_json(c).is_some());
@@ -521,31 +698,28 @@ mod tests {
         // Original test: prefixed text without valid JSON structure
         let c = "Here is the translation:\n{\"translations\":[]}";
         // This should now extract the JSON since it's valid
-        assert_eq!(
-            extract_json(c),
-            Some("{\"translations\":[]}".to_string())
-        );
+        assert_eq!(extract_json(c), Some("{\"translations\":[]}".to_string()));
     }
 
     #[test]
     fn detect_kana_excludes_symbols() {
         // Non-phonetic Japanese symbols should NOT be detected as kana
-        assert!(!has_japanese_kana("오오・・・"));      // U+30FB (・) middle dot
-        assert!(!has_japanese_kana("좋아ー♪"));        // U+30FC (ー) prolonged sound, U+266A (♪)
+        assert!(!has_japanese_kana("오오・・・")); // U+30FB (・) middle dot
+        assert!(!has_japanese_kana("좋아ー♪")); // U+30FC (ー) prolonged sound, U+266A (♪)
         assert!(!has_japanese_kana("야・・・ㅁ・・・도・・・")); // U+30FB middle dots
-        assert!(!has_japanese_kana("···"));            // U+30FB middle dots
-        assert!(!has_japanese_kana("…"));              // U+2026 horizontal ellipsis
-        assert!(!has_japanese_kana("♪"));              // U+266A music note
-        assert!(!has_japanese_kana("♡"));              // U+2661 heart
-        assert!(!has_japanese_kana("゠"));              // U+30A0 double hyphen
-        assert!(!has_japanese_kana("ヿ"));              // U+30FF digraph koto
+        assert!(!has_japanese_kana("···")); // U+30FB middle dots
+        assert!(!has_japanese_kana("…")); // U+2026 horizontal ellipsis
+        assert!(!has_japanese_kana("♪")); // U+266A music note
+        assert!(!has_japanese_kana("♡")); // U+2661 heart
+        assert!(!has_japanese_kana("゠")); // U+30A0 double hyphen
+        assert!(!has_japanese_kana("ヿ")); // U+30FF digraph koto
 
         // Actual phonetic kana SHOULD be detected
-        assert!(has_japanese_kana("안녕 こんにちは"));   // hiragana
-        assert!(has_japanese_kana("カタカナ"));         // katakana
-        assert!(has_japanese_kana("ママ大好き♪"));      // katakana + symbol (katakana detected)
+        assert!(has_japanese_kana("안녕 こんにちは")); // hiragana
+        assert!(has_japanese_kana("カタカナ")); // katakana
+        assert!(has_japanese_kana("ママ大好き♪")); // katakana + symbol (katakana detected)
         assert!(has_japanese_kana("아...아아...クッ♡イクッ♡♡")); // katakana
-        assert!(has_japanese_kana("ｺﾝﾆﾁﾊ"));           // halfwidth katakana
+        assert!(has_japanese_kana("ｺﾝﾆﾁﾊ")); // halfwidth katakana
     }
 
     #[test]
@@ -572,7 +746,9 @@ mod tests {
         // 계약 강화: 한자 1자 이상이면 한글 비율과 무관하게 ChineseMix.
         // 기존 25% 임계는 긴 문장 속 한자 단어를 통과시켰다(review4 잔존 사례).
         assert!(has_chinese_mix("안녕하세요你"));
-        assert!(has_chinese_mix("이렇게 거리 위에 서서 축제의人来人往을 바라보는 것도"));
+        assert!(has_chinese_mix(
+            "이렇게 거리 위에 서서 축제의人来人往을 바라보는 것도"
+        ));
     }
 
     #[test]
@@ -581,9 +757,13 @@ mod tests {
         assert!(has_chinese_mix(
             "올해는 아버지인 키토 씨가 일 때문에 못 데려going给出的情况下... 그래서 이번엔 대신 데려줄 수 있을까... 인데..."
         ));
-        assert!(has_chinese_mix("이렇게 거리 위에 서서 축제의人来人往을 바라보는 것도"));
+        assert!(has_chinese_mix(
+            "이렇게 거리 위에 서서 축제의人来人往을 바라보는 것도"
+        ));
         assert!(has_chinese_mix("암퇘지가效했나♪"));
-        assert!(has_chinese_mix("키도 집의 아내, 머리 짧아진 애俩의 엄마...!"));
+        assert!(has_chinese_mix(
+            "키도 집의 아내, 머리 짧아진 애俩의 엄마...!"
+        ));
         assert!(has_chinese_mix("…想起来하니까 화가 나네…"));
     }
 
@@ -598,11 +778,11 @@ mod tests {
     #[test]
     fn detect_chinese_mix_regression_from_logs() {
         // Actual failure cases from speed-bench log
-        assert!(has_chinese_mix("观望정도는..."));       // hanja 观望 + hangul
-        assert!(has_chinese_mix("속...衣...?"));         // hanja 衣 + hangul
-        assert!(has_chinese_mix("说白了就是..."));       // hanja 说白了就是 + hangul
-        assert!(has_chinese_mix("축제의来往을眺める"));   // hanja 来往眺め + hangul
-        assert!(has_chinese_mix("사과 사탕为好ー♪"));     // hanja 为好 + hangul + symbols
+        assert!(has_chinese_mix("观望정도는...")); // hanja 观望 + hangul
+        assert!(has_chinese_mix("속...衣...?")); // hanja 衣 + hangul
+        assert!(has_chinese_mix("说白了就是...")); // hanja 说白了就是 + hangul
+        assert!(has_chinese_mix("축제의来往을眺める")); // hanja 来往眺め + hangul
+        assert!(has_chinese_mix("사과 사탕为好ー♪")); // hanja 为好 + hangul + symbols
         assert!(has_chinese_mix("그...那就是...なの?!")); // hanja 那就是 + hangul + kana
     }
 
@@ -616,14 +796,20 @@ mod tests {
     #[test]
     fn is_refusal_or_explanation_rejects_multiline_explanation() {
         assert!(is_refusal_or_explanation("도망쳐\n설명입니다"));
-        assert!(is_refusal_or_explanation("도망쳐\n설명: 이전 응답은 설명입니다"));
+        assert!(is_refusal_or_explanation(
+            "도망쳐\n설명: 이전 응답은 설명입니다"
+        ));
     }
 
     #[test]
     fn validate_accepts_multiline_translation_without_explanation() {
         let content = r#"{"translations":[{"id":0,"ko":"안녕.\n좋은 아침이야."}]}"#;
         let got = validate_response(content, &[0]);
-        assert!(got.is_ok(), "multiline translation without explanation should pass: {:?}", got.err());
+        assert!(
+            got.is_ok(),
+            "multiline translation without explanation should pass: {:?}",
+            got.err()
+        );
     }
 
     #[test]
@@ -650,9 +836,10 @@ mod tests {
     fn validate_rejects_multiline_explanatory_translation() {
         let content = r#"{"translations":[{"id":0,"ko":"도망쳐\n설명입니다"}]}"#;
         let err = validate_response(content, &[0]).unwrap_err();
-        assert!(err
-            .iter()
-            .any(|e| matches!(e, ValidationIssue::RefusalOrExplanation { .. })));
+        assert!(
+            err.iter()
+                .any(|e| matches!(e, ValidationIssue::RefusalOrExplanation { .. }))
+        );
     }
 
     #[test]
@@ -734,9 +921,10 @@ mod tests {
         // 1 hanja vs 4 hangul = exactly 25% -> contract "25% 이상" -> ChineseMix
         let content = r#"{"translations":[{"id":0,"ko":"안녕하세你"}]}"#;
         let err = validate_response(content, &[0]).unwrap_err();
-        assert!(err
-            .iter()
-            .any(|e| matches!(e, ValidationIssue::ChineseMix { .. })));
+        assert!(
+            err.iter()
+                .any(|e| matches!(e, ValidationIssue::ChineseMix { .. }))
+        );
     }
 
     #[test]
@@ -745,7 +933,11 @@ mod tests {
             r#"{"translations":[{"id":1,"ko":"하나"},{"id":2,"ko":"둘"},{"id":2,"ko":"중복"}]}"#,
         );
         assert_eq!(got.get(&1).map(String::as_str), Some("하나"));
-        assert_eq!(got.get(&2).map(String::as_str), Some("둘"), "duplicates keep the first");
+        assert_eq!(
+            got.get(&2).map(String::as_str),
+            Some("둘"),
+            "duplicates keep the first"
+        );
         assert!(translations_by_id("not json").is_empty());
         assert!(translations_by_id("").is_empty());
     }
@@ -849,7 +1041,11 @@ mod tests {
         };
         assert_eq!(
             offending_latin_words(&issue),
-            vec!["exposed".to_string(), "kadar".to_string(), "exposed".to_string()]
+            vec![
+                "exposed".to_string(),
+                "kadar".to_string(),
+                "exposed".to_string()
+            ]
         );
     }
 
@@ -879,12 +1075,19 @@ mod tests {
     #[test]
     fn validate_partial_keeps_latin_id_out_of_accepted() {
         let content = r#"{"translations":[{"id":0,"ko":"좋아"},{"id":1,"ko":"together 가자"}]}"#;
-        let v = validate_partial(content, &[0, 1], &std::collections::BTreeMap::new(), true);
+        let v = validate_partial(
+            content,
+            &[0, 1],
+            &std::collections::BTreeMap::new(),
+            &[],
+            true,
+        );
         assert!(v.accepted.contains_key(&0));
         assert!(!v.accepted.contains_key(&1));
-        assert!(v
-            .issues
-            .iter()
-            .any(|i| matches!(i, ValidationIssue::LatinRemains { id: 1, .. })));
+        assert!(
+            v.issues
+                .iter()
+                .any(|i| matches!(i, ValidationIssue::LatinRemains { id: 1, .. }))
+        );
     }
 }

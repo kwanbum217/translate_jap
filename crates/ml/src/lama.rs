@@ -27,7 +27,9 @@ impl Lama {
     pub fn load(model_path: &Path) -> Result<Self> {
         let session = crate::build_session_for_lama(model_path)?;
         info!(path = %model_path.display(), "lama model loaded");
-        Ok(Self { session: Mutex::new(session) })
+        Ok(Self {
+            session: Mutex::new(session),
+        })
     }
 
     /// Inpaint masked regions of `image`.
@@ -39,7 +41,11 @@ impl Lama {
     }
 
     /// Same as [`Lama::inpaint`], also returning planning and timing counters.
-    pub fn inpaint_report(&self, image: &RgbImage, mask: &GrayImage) -> Result<(RgbImage, InpaintReport)> {
+    pub fn inpaint_report(
+        &self,
+        image: &RgbImage,
+        mask: &GrayImage,
+    ) -> Result<(RgbImage, InpaintReport)> {
         let t0 = Instant::now();
         let (out, report) = inpaint_core(image, mask, |tile_img, tile_mask| {
             self.infer_tile(tile_img, tile_mask, TILE)
@@ -53,7 +59,12 @@ impl Lama {
         Ok((out, report))
     }
 
-    fn infer_tile(&self, tile_img: &RgbImage, tile_mask: &GrayImage, tile: u32) -> Result<RgbImage> {
+    fn infer_tile(
+        &self,
+        tile_img: &RgbImage,
+        tile_mask: &GrayImage,
+        tile: u32,
+    ) -> Result<RgbImage> {
         let (tw, th) = (tile as usize, tile as usize);
         let mut image_data = Array4::<f32>::zeros((1, 3, th, tw));
         let mut mask_data = Array4::<f32>::zeros((1, 1, th, tw));
@@ -116,14 +127,22 @@ fn extract_reflect_padded_tile(
     // Reflect right.
     for yy in 0..eff_h {
         for xx in eff_w..tile {
-            let rx = if eff_w == 0 { 0 } else { reflect_index(xx as i64, eff_w) };
+            let rx = if eff_w == 0 {
+                0
+            } else {
+                reflect_index(xx as i64, eff_w)
+            };
             out_img.put_pixel(xx, yy, *out_img.get_pixel(rx, yy));
             out_msk.put_pixel(xx, yy, *out_msk.get_pixel(rx, yy));
         }
     }
     // Reflect bottom.
     for yy in eff_h..tile {
-        let sy = if eff_h == 0 { 0 } else { reflect_index(yy as i64, eff_h) };
+        let sy = if eff_h == 0 {
+            0
+        } else {
+            reflect_index(yy as i64, eff_h)
+        };
         for xx in 0..tile {
             out_img.put_pixel(xx, yy, *out_img.get_pixel(xx, sy));
             out_msk.put_pixel(xx, yy, *out_msk.get_pixel(xx, sy));
@@ -244,11 +263,21 @@ fn mask_components(mask: &GrayImage) -> Vec<Rect> {
         visited[start] = true;
         stack.push(start);
         let (sx, sy) = ((start % wu) as u32, (start / wu) as u32);
-        let mut bb = Rect { x1: sx, y1: sy, x2: sx + 1, y2: sy + 1 };
+        let mut bb = Rect {
+            x1: sx,
+            y1: sy,
+            x2: sx + 1,
+            y2: sy + 1,
+        };
         while let Some(i) = stack.pop() {
             let x = (i % wu) as u32;
             let y = (i / wu) as u32;
-            bb = bb.union(&Rect { x1: x, y1: y, x2: x + 1, y2: y + 1 });
+            bb = bb.union(&Rect {
+                x1: x,
+                y1: y,
+                x2: x + 1,
+                y2: y + 1,
+            });
             for dy in -1i64..=1 {
                 for dx in -1i64..=1 {
                     if dx == 0 && dy == 0 {
@@ -334,7 +363,12 @@ pub fn plan_inpaint_windows(mask: &GrayImage) -> Vec<InpaintWindow> {
     for g in pack_groups(rects) {
         for &(x0, ww) in &axis_windows(g.x1, g.x2, w) {
             for &(y0, hh) in &axis_windows(g.y1, g.y2, h) {
-                windows.push(InpaintWindow { x0, y0, w: ww, h: hh });
+                windows.push(InpaintWindow {
+                    x0,
+                    y0,
+                    w: ww,
+                    h: hh,
+                });
             }
         }
     }
@@ -345,7 +379,11 @@ pub fn plan_inpaint_windows(mask: &GrayImage) -> Vec<InpaintWindow> {
 
 /// Shared inpaint driver: plans windows, runs `infer` once per window that
 /// contains mask pixels, and blends results into masked pixels only.
-fn inpaint_core_windowed<F>(image: &RgbImage, mask: &GrayImage, mut infer: F) -> Result<(RgbImage, InpaintReport)>
+fn inpaint_core_windowed<F>(
+    image: &RgbImage,
+    mask: &GrayImage,
+    mut infer: F,
+) -> Result<(RgbImage, InpaintReport)>
 where
     F: FnMut(&RgbImage, &GrayImage) -> Result<RgbImage>,
 {
@@ -362,7 +400,10 @@ where
     }
 
     let windows = plan_inpaint_windows(mask);
-    let mut report = InpaintReport { planned_windows: windows.len(), ..Default::default() };
+    let mut report = InpaintReport {
+        planned_windows: windows.len(),
+        ..Default::default()
+    };
     let mut out = image.clone();
     if windows.is_empty() {
         return Ok((out, report));
@@ -433,7 +474,11 @@ where
 }
 
 /// Dispatch inpaint by mode (default: coarse single-inference).
-fn inpaint_core<F>(image: &RgbImage, mask: &GrayImage, infer: F) -> Result<(RgbImage, InpaintReport)>
+fn inpaint_core<F>(
+    image: &RgbImage,
+    mask: &GrayImage,
+    infer: F,
+) -> Result<(RgbImage, InpaintReport)>
 where
     F: FnMut(&RgbImage, &GrayImage) -> Result<RgbImage>,
 {
@@ -470,12 +515,24 @@ fn coarse_layout(src_w: u32, src_h: u32, tile: u32) -> CoarseLayout {
     let src_w = src_w.max(1);
     let src_h = src_h.max(1);
     if src_w <= tile && src_h <= tile {
-        return CoarseLayout { sw: src_w, sh: src_h, ox: 0, oy: 0, tile };
+        return CoarseLayout {
+            sw: src_w,
+            sh: src_h,
+            ox: 0,
+            oy: 0,
+            tile,
+        };
     }
     let scale = (tile as f64 / src_w as f64).min(tile as f64 / src_h as f64);
     let sw = ((src_w as f64 * scale).round() as u32).clamp(1, tile);
     let sh = ((src_h as f64 * scale).round() as u32).clamp(1, tile);
-    CoarseLayout { sw, sh, ox: 0, oy: 0, tile }
+    CoarseLayout {
+        sw,
+        sh,
+        ox: 0,
+        oy: 0,
+        tile,
+    }
 }
 
 /// Downscale a full-resolution mask to a `tile x tile` mask using the
@@ -528,7 +585,11 @@ fn downscale_mask_covering(mask: &GrayImage, layout: CoarseLayout) -> GrayImage 
 }
 
 /// Coarse inpaint: downscale page+mask to one tile, infer once, upscale, compose masked pixels only.
-fn inpaint_core_coarse<F>(image: &RgbImage, mask: &GrayImage, mut infer: F) -> Result<(RgbImage, InpaintReport)>
+fn inpaint_core_coarse<F>(
+    image: &RgbImage,
+    mask: &GrayImage,
+    mut infer: F,
+) -> Result<(RgbImage, InpaintReport)>
 where
     F: FnMut(&RgbImage, &GrayImage) -> Result<RgbImage>,
 {
@@ -550,12 +611,20 @@ where
     }
 
     let layout = coarse_layout(w, h, TILE);
-    let mut report = InpaintReport { planned_windows: 1, ..Default::default() };
+    let mut report = InpaintReport {
+        planned_windows: 1,
+        ..Default::default()
+    };
 
     let small_img = if layout.sw == w && layout.sh == h {
         image.clone()
     } else {
-        image::imageops::resize(image, layout.sw, layout.sh, image::imageops::FilterType::Triangle)
+        image::imageops::resize(
+            image,
+            layout.sw,
+            layout.sh,
+            image::imageops::FilterType::Triangle,
+        )
     };
     let small_mask = downscale_mask_covering(mask, layout);
 
@@ -567,7 +636,11 @@ where
         for tx in 0..TILE {
             let sx = reflect_index(tx as i64 - layout.ox as i64, layout.sw);
             tile_img.put_pixel(tx, ty, *small_img.get_pixel(sx, sy));
-            if tx >= layout.ox && tx < layout.ox + layout.sw && ty >= layout.oy && ty < layout.oy + layout.sh {
+            if tx >= layout.ox
+                && tx < layout.ox + layout.sw
+                && ty >= layout.oy
+                && ty < layout.oy + layout.sh
+            {
                 tile_mask.put_pixel(tx, ty, *small_mask.get_pixel(tx, ty));
             }
         }
@@ -585,7 +658,8 @@ where
         )));
     }
 
-    let content = image::imageops::crop_imm(&tile_out, layout.ox, layout.oy, layout.sw, layout.sh).to_image();
+    let content =
+        image::imageops::crop_imm(&tile_out, layout.ox, layout.oy, layout.sw, layout.sh).to_image();
     let upscaled = if layout.sw == w && layout.sh == h {
         content
     } else {
@@ -598,7 +672,122 @@ where
             out.put_pixel(x, y, *upscaled.get_pixel(x, y));
         }
     }
+
+    // Conservative thresholds avoid paying for windowed inference on normal
+    // speech balloons: target near-white fills against dark boundary art, or
+    // strong texture loss (>60 luminance std-dev levels) in a dark context.
+    let mut suspect = GrayImage::new(w, h);
+    // The native <=512 case already has full resolution, so quality gating
+    // cannot add detail and would only add needless inference.
+    if layout.sw != w || layout.sh != h {
+        let mut worst: Option<(f64, Rect)> = None;
+        for component in mask_components(mask) {
+            let (needs_refinement, score) =
+                coarse_component_quality(image, &upscaled, mask, &component);
+            if needs_refinement && worst.as_ref().is_none_or(|(best, _)| score > *best) {
+                worst = Some((score, component));
+            }
+        }
+        if let Some((_, component)) = worst {
+            mark_component(mask, &component, &mut suspect);
+        }
+    }
+    if suspect.pixels().any(|p| p[0] > 0) {
+        let (refined, refinement_report) =
+            inpaint_core_windowed(image, &suspect, |a, b| infer(a, b))?;
+        for (x, y, p) in suspect.enumerate_pixels() {
+            if p[0] > 0 {
+                out.put_pixel(x, y, *refined.get_pixel(x, y));
+            }
+        }
+        report.planned_windows += refinement_report.planned_windows;
+        report.inferred_windows += refinement_report.inferred_windows;
+        report.infer_ms += refinement_report.infer_ms;
+    }
     Ok((out, report))
+}
+
+fn mark_component(mask: &GrayImage, rect: &Rect, selected: &mut GrayImage) {
+    // Tight component bboxes are disjoint unless their components touch; a
+    // touching pair would be one 8-connected component.
+    for y in rect.y1..rect.y2 {
+        for x in rect.x1..rect.x2 {
+            if mask.get_pixel(x, y)[0] > 0 {
+                selected.put_pixel(x, y, image::Luma([255]));
+            }
+        }
+    }
+}
+
+/// Compare each masked component's coarse fill to nearby unmasked source pixels.
+/// Components without usable boundary samples are deliberately left coarse.
+#[cfg(test)]
+fn coarse_needs_refinement(original: &RgbImage, coarse: &RgbImage, mask: &GrayImage) -> bool {
+    if original.dimensions() != coarse.dimensions() || original.dimensions() != mask.dimensions() {
+        return false;
+    }
+    mask_components(mask)
+        .iter()
+        .any(|rect| coarse_component_quality(original, coarse, mask, rect).0)
+}
+
+fn coarse_component_quality(
+    original: &RgbImage,
+    coarse: &RgbImage,
+    mask: &GrayImage,
+    rect: &Rect,
+) -> (bool, f64) {
+    let mut boundary = Vec::new();
+    let mut fill = Vec::new();
+    for y in rect.y1..rect.y2 {
+        for x in rect.x1..rect.x2 {
+            if mask.get_pixel(x, y)[0] > 0 {
+                fill.push(*coarse.get_pixel(x, y));
+            }
+        }
+    }
+    let ring = rect.expand(3, mask.width(), mask.height());
+    for y in ring.y1..ring.y2 {
+        for x in ring.x1..ring.x2 {
+            if mask.get_pixel(x, y)[0] == 0 {
+                boundary.push(*original.get_pixel(x, y));
+            }
+        }
+    }
+    if boundary.is_empty() || fill.is_empty() {
+        return (false, 0.0);
+    }
+    let mean = |pixels: &[image::Rgb<u8>]| -> [f64; 3] {
+        let mut sums = [0.0; 3];
+        for p in pixels {
+            for c in 0..3 {
+                sums[c] += p[c] as f64;
+            }
+        }
+        for v in &mut sums {
+            *v /= pixels.len() as f64;
+        }
+        sums
+    };
+    let bm = mean(&boundary);
+    let fm = mean(&fill);
+    let color_delta =
+        ((bm[0] - fm[0]).powi(2) + (bm[1] - fm[1]).powi(2) + (bm[2] - fm[2]).powi(2)).sqrt();
+    let luminance =
+        |p: &image::Rgb<u8>| 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+    let variance = |pixels: &[image::Rgb<u8>], m: f64| {
+        pixels
+            .iter()
+            .map(|p| (luminance(p) - m).powi(2))
+            .sum::<f64>()
+            / pixels.len() as f64
+    };
+    let b_lum = boundary.iter().map(luminance).sum::<f64>() / boundary.len() as f64;
+    let f_lum = fill.iter().map(luminance).sum::<f64>() / fill.len() as f64;
+    let texture_delta = (variance(&boundary, b_lum).sqrt() - variance(&fill, f_lum).sqrt()).abs();
+    let white_patch = f_lum > 235.0 && b_lum < 145.0 && color_delta > 100.0;
+    let smear = b_lum < 210.0 && texture_delta > 80.0;
+    (white_patch || smear, color_delta.max(texture_delta))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -708,7 +897,10 @@ mod tests {
     fn assert_windows_in_image(windows: &[InpaintWindow], w: u32, h: u32) {
         for win in windows {
             assert!(win.w >= 1 && win.h >= 1, "empty window {win:?}");
-            assert!(win.w <= TILE && win.h <= TILE, "window larger than tile {win:?}");
+            assert!(
+                win.w <= TILE && win.h <= TILE,
+                "window larger than tile {win:?}"
+            );
             assert!(win.x0 + win.w <= w, "window exceeds image width {win:?}");
             assert!(win.y0 + win.h <= h, "window exceeds image height {win:?}");
         }
@@ -727,7 +919,11 @@ mod tests {
         // Region x:[1000,1040) y:[1200,1230) on a 1969x2880 page.
         let mask = mask_with_rects(1969, 2880, &[(1000, 1200, 1040, 1230)]);
         let windows = plan_inpaint_windows(&mask);
-        assert_eq!(windows.len(), 1, "one small region must plan exactly one window: {windows:?}");
+        assert_eq!(
+            windows.len(),
+            1,
+            "one small region must plan exactly one window: {windows:?}"
+        );
         let win = windows[0];
         assert_eq!((win.w, win.h), (512, 512));
         // Window must contain the bbox plus >=48px context on every side.
@@ -741,9 +937,17 @@ mod tests {
 
     #[test]
     fn plan_two_distant_small_regions_yield_at_most_two_windows_covering_all() {
-        let mask = mask_with_rects(1969, 2880, &[(100, 100, 130, 130), (1700, 2500, 1740, 2540)]);
+        let mask = mask_with_rects(
+            1969,
+            2880,
+            &[(100, 100, 130, 130), (1700, 2500, 1740, 2540)],
+        );
         let windows = plan_inpaint_windows(&mask);
-        assert!(!windows.is_empty() && windows.len() <= 2, "got {} windows", windows.len());
+        assert!(
+            !windows.is_empty() && windows.len() <= 2,
+            "got {} windows",
+            windows.len()
+        );
         assert_windows_in_image(&windows, 1969, 2880);
         assert_covers_mask(&mask, &windows);
     }
@@ -754,12 +958,22 @@ mod tests {
         // only inside the cluster's own (context-expanded) extent.
         let mask = mask_with_rects(1969, 2880, &[(200, 1000, 1100, 1100)]);
         let windows = plan_inpaint_windows(&mask);
-        assert!((2..=3).contains(&windows.len()), "got {} windows: {windows:?}", windows.len());
+        assert!(
+            (2..=3).contains(&windows.len()),
+            "got {} windows: {windows:?}",
+            windows.len()
+        );
         assert_windows_in_image(&windows, 1969, 2880);
         assert_covers_mask(&mask, &windows);
         for win in &windows {
-            assert!(win.x0 >= 200 - 48, "window starts left of cluster context: {win:?}");
-            assert!(win.x0 + win.w <= 1100 + 48, "window extends past cluster context: {win:?}");
+            assert!(
+                win.x0 >= 200 - 48,
+                "window starts left of cluster context: {win:?}"
+            );
+            assert!(
+                win.x0 + win.w <= 1100 + 48,
+                "window extends past cluster context: {win:?}"
+            );
         }
     }
 
@@ -847,7 +1061,11 @@ mod tests {
         let (out, _) = inpaint_core(&image, &mask, red_tile).expect("inpaint");
         for (x, y, m) in mask.enumerate_pixels() {
             if m[0] > 0 {
-                assert_eq!(out.get_pixel(x, y).0, [255, 0, 0], "corner pixel ({x},{y}) left unfilled");
+                assert_eq!(
+                    out.get_pixel(x, y).0,
+                    [255, 0, 0],
+                    "corner pixel ({x},{y}) left unfilled"
+                );
             }
         }
     }
@@ -902,9 +1120,15 @@ mod tests {
         // Aspect ratio preserved (within integer rounding).
         let src_ratio = 1969.0f64 / 2880.0;
         let dst_ratio = l.sw as f64 / l.sh as f64;
-        assert!((src_ratio - dst_ratio).abs() < 0.02, "aspect ratio drift: src={src_ratio} dst={dst_ratio} {l:?}");
+        assert!(
+            (src_ratio - dst_ratio).abs() < 0.02,
+            "aspect ratio drift: src={src_ratio} dst={dst_ratio} {l:?}"
+        );
         // Must use the full tile on the limiting dimension.
-        assert!(l.sw == 512 || l.sh == 512, "one dimension should fill tile: {l:?}");
+        assert!(
+            l.sw == 512 || l.sh == 512,
+            "one dimension should fill tile: {l:?}"
+        );
         assert!(l.ox + l.sw <= 512);
         assert!(l.oy + l.sh <= 512);
     }
@@ -919,7 +1143,10 @@ mod tests {
         // as long as it fits and preserves aspect. We only require it fits.
         let src_ratio = 100.0f64 / 80.0;
         let dst_ratio = l.sw as f64 / l.sh as f64;
-        assert!((src_ratio - dst_ratio).abs() < 0.03, "aspect ratio drift: {l:?}");
+        assert!(
+            (src_ratio - dst_ratio).abs() < 0.03,
+            "aspect ratio drift: {l:?}"
+        );
     }
 
     #[test]
@@ -936,9 +1163,17 @@ mod tests {
         let mut mask = GrayImage::new(w, h);
         // Scatter single pixels across the whole page, including corners/edges.
         let points: &[(u32, u32)] = &[
-            (0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1),
-            (w / 2, h / 2), (10, 500), (1900, 2800), (500, 100),
-            (123, 456), (777, 1999), (1500, 2500),
+            (0, 0),
+            (w - 1, 0),
+            (0, h - 1),
+            (w - 1, h - 1),
+            (w / 2, h / 2),
+            (10, 500),
+            (1900, 2800),
+            (500, 100),
+            (123, 456),
+            (777, 1999),
+            (1500, 2500),
         ];
         for &(x, y) in points {
             mask.put_pixel(x, y, image::Luma([255]));
@@ -975,9 +1210,16 @@ mod tests {
         // Unmasked padding must remain zero.
         for y in 0..TILE {
             for x in 0..TILE {
-                let inside = x >= layout.ox && x < layout.ox + layout.sw && y >= layout.oy && y < layout.oy + layout.sh;
+                let inside = x >= layout.ox
+                    && x < layout.ox + layout.sw
+                    && y >= layout.oy
+                    && y < layout.oy + layout.sh;
                 if !inside {
-                    assert_eq!(small.get_pixel(x, y)[0], 0, "padding pixel ({x},{y}) must be zero");
+                    assert_eq!(
+                        small.get_pixel(x, y)[0],
+                        0,
+                        "padding pixel ({x},{y}) must be zero"
+                    );
                 }
             }
         }
@@ -1022,7 +1264,12 @@ mod tests {
         let mut rects = Vec::new();
         for row in 0..8 {
             for col in 0..4 {
-                rects.push((col * 180 + 20, row * 140 + 20, col * 180 + 60, row * 140 + 50));
+                rects.push((
+                    col * 180 + 20,
+                    row * 140 + 20,
+                    col * 180 + 60,
+                    row * 140 + 50,
+                ));
             }
         }
         let mask = mask_with_rects(w, h, &rects);
@@ -1032,15 +1279,39 @@ mod tests {
             red_tile(a, b)
         })
         .expect("inpaint");
-        assert_eq!(calls, 1, "coarse mode must infer exactly once");
+        assert_eq!(calls, 1, "non-white coarse fill should stay on coarse path");
         assert_eq!(report.inferred_windows, 1);
         for (x, y, m) in mask.enumerate_pixels() {
             if m[0] > 0 {
-                assert_eq!(out.get_pixel(x, y).0, [255, 0, 0], "masked pixel ({x},{y}) not covered");
+                assert_eq!(
+                    out.get_pixel(x, y).0,
+                    [255, 0, 0],
+                    "masked pixel ({x},{y}) not covered"
+                );
             } else {
-                assert_eq!(out.get_pixel(x, y).0, [30, 60, 90], "unmasked pixel ({x},{y}) changed");
+                assert_eq!(
+                    out.get_pixel(x, y).0,
+                    [30, 60, 90],
+                    "unmasked pixel ({x},{y}) changed"
+                );
             }
         }
+    }
+
+    #[test]
+    fn coarse_inpaint_keeps_one_inference_when_fill_matches_boundary() {
+        let image = RgbImage::from_pixel(900, 500, image::Rgb([30, 60, 90]));
+        let mask = mask_with_rects(900, 500, &[(100, 100, 140, 140)]);
+        let mut calls = 0;
+        let (out, report) = inpaint_core_coarse(&image, &mask, |_, _| {
+            calls += 1;
+            Ok(RgbImage::from_pixel(TILE, TILE, image::Rgb([30, 60, 90])))
+        })
+        .expect("coarse-only path");
+        assert_eq!(calls, 1);
+        assert_eq!(report.inferred_windows, 1);
+        assert_eq!(out.get_pixel(110, 110).0, [30, 60, 90]);
+        assert_eq!(out.get_pixel(500, 300).0, [30, 60, 90]);
     }
 
     #[test]
@@ -1073,11 +1344,67 @@ mod tests {
     }
 
     #[test]
+    fn coarse_quality_rejects_white_fill_against_dark_boundary_but_accepts_matching_fill() {
+        let image = RgbImage::from_pixel(40, 40, image::Rgb([25, 30, 35]));
+        let mask = mask_with_rects(40, 40, &[(10, 10, 30, 30)]);
+        let white = RgbImage::from_pixel(40, 40, image::Rgb([245, 245, 245]));
+        assert!(coarse_needs_refinement(&image, &white, &mask));
+        let matching = RgbImage::from_pixel(40, 40, image::Rgb([25, 30, 35]));
+        assert!(!coarse_needs_refinement(&image, &matching, &mask));
+    }
+
+    #[test]
+    fn coarse_quality_skips_empty_mask_and_components_without_boundary() {
+        let image = RgbImage::from_pixel(8, 8, image::Rgb([20, 20, 20]));
+        let empty = GrayImage::new(8, 8);
+        let white = RgbImage::from_pixel(8, 8, image::Rgb([255, 255, 255]));
+        assert!(!coarse_needs_refinement(&image, &white, &empty));
+        let full = GrayImage::from_pixel(8, 8, image::Luma([255]));
+        assert!(!coarse_needs_refinement(&image, &white, &full));
+    }
+
+    #[test]
+    fn coarse_refines_only_suspect_cluster_and_preserves_unmasked_pixels() {
+        let mut image = RgbImage::from_pixel(900, 500, image::Rgb([20, 20, 20]));
+        for y in 80..160 {
+            for x in 680..760 {
+                image.put_pixel(x, y, image::Rgb([255, 255, 255]));
+            }
+        }
+        let mask = mask_with_rects(900, 500, &[(100, 100, 140, 140), (700, 100, 740, 140)]);
+        let mut calls = 0usize;
+        let (out, report) = inpaint_core_coarse(&image, &mask, |tile, tile_mask| {
+            calls += 1;
+            if calls == 1 {
+                Ok(RgbImage::from_pixel(
+                    TILE,
+                    TILE,
+                    image::Rgb([255, 255, 255]),
+                ))
+            } else {
+                red_tile(tile, tile_mask)
+            }
+        })
+        .expect("selective refinement");
+        assert_eq!(
+            calls, 2,
+            "one coarse inference and one suspect-cluster window"
+        );
+        assert_eq!(report.inferred_windows, 2);
+        assert_eq!(out.get_pixel(110, 110).0, [255, 0, 0]);
+        assert_eq!(out.get_pixel(710, 110).0, [255, 255, 255]);
+        assert_eq!(out.get_pixel(500, 300).0, [20, 20, 20]);
+    }
+
+    #[test]
     fn parse_lama_mode_values() {
         assert_eq!(parse_lama_mode("coarse").unwrap(), LamaMode::Coarse);
         assert_eq!(parse_lama_mode("windowed").unwrap(), LamaMode::Windowed);
         assert!(matches!(lama_mode_from_env_value(None), LamaMode::Coarse));
-        assert!(matches!(lama_mode_from_env_value(Some("windowed".into())), LamaMode::Windowed));
+        assert!(matches!(
+            lama_mode_from_env_value(Some("windowed".into())),
+            LamaMode::Windowed
+        ));
         assert!(parse_lama_mode("bogus").is_err());
     }
 
@@ -1104,7 +1431,12 @@ mod tests {
         let mut rects = Vec::new();
         for row in 0..8 {
             for col in 0..4 {
-                rects.push((col * 400 + 20, row * 320 + 20, col * 400 + 60, row * 320 + 50));
+                rects.push((
+                    col * 400 + 20,
+                    row * 320 + 20,
+                    col * 400 + 60,
+                    row * 320 + 50,
+                ));
             }
         }
         let mask = mask_with_rects(w, h, &rects);
@@ -1114,16 +1446,25 @@ mod tests {
             red_tile(a, b)
         })
         .expect("inpaint");
-        assert!(report.inferred_windows > 1, "spread mask should need multiple windows: {report:?}");
+        assert!(
+            report.inferred_windows > 1,
+            "spread mask should need multiple windows: {report:?}"
+        );
         assert_eq!(report.inferred_windows, calls);
         for (x, y, m) in mask.enumerate_pixels() {
             if m[0] > 0 {
-                assert_eq!(out.get_pixel(x, y).0, [255, 0, 0], "masked pixel ({x},{y}) not covered");
+                assert_eq!(
+                    out.get_pixel(x, y).0,
+                    [255, 0, 0],
+                    "masked pixel ({x},{y}) not covered"
+                );
             } else {
-                assert_eq!(out.get_pixel(x, y).0, [30, 60, 90], "unmasked pixel ({x},{y}) changed");
+                assert_eq!(
+                    out.get_pixel(x, y).0,
+                    [30, 60, 90],
+                    "unmasked pixel ({x},{y}) changed"
+                );
             }
         }
     }
 }
-
-
