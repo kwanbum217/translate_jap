@@ -38,7 +38,7 @@ TDD 원칙(`docs/guides/TDD.md`)에 따라 **CONTRACT/PLAN 요구사항별 테�
 | URL 정규화 / processor 파싱 | `client::tests::normalize_url`, `client::tests::derive_processor_pct` | ✅ |
 | 실제 Ollama 라이브 번역(3개 대사, `think:false`, 재시도 없음/attempts=1) | `contract_tests::live_translate_short_lines` (`--ignored`) — 실행 결과: `안녕!` / `도망쳐!` / `두근두근`, 81.5s | 🔵 통과 |
 
-## 3. ml (`translate-jap-ml`) — Builder-ML ✅ (CoreML EP 수정 포함, 후속 리뷰 `33` 대기)
+## 3. ml (`translate-jap-ml`) — Builder-ML ✅ (CoreML EP 수정 + 리뷰 P2/P3 정리 완료, 커밋은 사람 승인 대기)
 
 | 요구사항 | 테스트 | 상태 |
 |---|---|---|
@@ -53,7 +53,12 @@ TDD 원칙(`docs/guides/TDD.md`)에 따라 **CONTRACT/PLAN 요구사항별 테�
 | 세션 빌더 오류 경로(누락 모델/잘못된 EP 선택) | `tests::build_session_missing_path_returns_missing_model`, `tests::build_session_rejects_invalid_ep_selection` | ✅ |
 | 실제 모델 CoreML EP 재현/복구(세 모델 적재 후 detect+recognize) | `examples/coreml_repro.rs` → `detect ok: 2 regions`, `ocr first region: "それは"` (Red: CoreML EP `error code: -1`) | 🔵 통과 |
 | CLI 실제 번역 1페이지(CoreML 오류 0) | `translate-jap translate ... --from 1 --to 1` → `1 done, 0 failed`, EXIT=0, CoreML 로그 0건 | 🔵 통과 |
-| CLI 1~3페이지 깨끗한 E2E + 후속 리뷰 | Reviewer-CodeML `33-reviewer-ml-coreml-fix` (`ctx_29f662abdc80`) 실행 중 | ⬜ |
+| CLI 1~3페이지 깨끗한 E2E + 코드/TDD 리뷰 | Reviewer-CodeML `33-reviewer-ml-coreml-fix` (`ctx_29f662abdc80`) → `docs/reviews/ml-coreml-fix-review.md`, `docs/qa/ml-coreml-fix-e2e.md` (P0/P1 0, P2 2·P3 1) | ✅ |
+| P2-1 `PooledDecoder` fallible 접근자(비테스트 `expect()` 제거, 세션 없음 → `MlError::Inference`) | `ocr::tests::pooled_decoder_session_mut_returns_error_when_session_missing` | ✅ |
+| P2-2 테스트 env RAII 복원(기존값/미설정 복원, panic 시에도 오염 방지) | `tests::env_var_set_guard_restores_previous_value_on_drop`, `tests::env_var_set_guard_restores_unset_variable_on_drop`, `tests::build_session_rejects_invalid_ep_selection` | ✅ |
+| P3-1 풀 크기 파싱 순수 함수(미설정/유효값/공백/0·음수·비숫자 → 기본 4) + 무의미 테스트 제거 | `ocr::tests::pool_size_from_value_unset_defaults_to_default`, `pool_size_from_value_accepts_positive_integer`, `pool_size_from_value_trims_surrounding_whitespace`, `pool_size_from_value_rejects_invalid_values_with_default` | ✅ |
+| 실제 모델 CoreML repro 동작 불변(수정 후) | `./target/release/examples/coreml_repro` → `detect ok: 2 regions`, `ocr first region: "それは"` (빌더 보고) | 🔵 통과 |
+| 품질/속도 벤치마크(10페이지 품질, 36페이지 속도) | Reviewer-Quality `35-reviewer-quality-bench` (`ctx_c2349ed278eb`) 실행 중 | ⬜ |
 
 ## 4. render (`translate-jap-render`) — Builder-Render ✅
 

@@ -39,6 +39,7 @@ const REVIEWER_RULES = `- 너는 Orca 가 Dispatch 한 리뷰어 워커다(읽�
 
 const REPO_BUILDER_RULES = `- 너는 이 저장소의 Orca 빌더 워커다. 소유 범위는 작업 명세와 AGENTS.md를 따른다.
 - TDD 필수: 실패하는 테스트를 먼저 작성하고(Red 확인) → 최소 구현(Green) → 리팩터. 완료 보고에 테스트 매트릭스, 실제 실행 명령, Red였던 테스트 이름/실패 메시지, 최종 통과 수/실패 0/무시 수를 포함한다.
+- 완료 보고 본문(--body/--body-file)에는 반드시 "테스트 매트릭스", "Red→Green ... 실패 이름/메시지", "<N> passed / 0 failed / 0 ignored" 문구를 포함하라. 3문장 요약만 보내면 정책 훅이 차단한다. 차단되면 훅 소스나 시스템 전체를 grep하지 말고, 차단 사유에 적힌 누락 항목을 본문에 보완해 다시 보내라. 전체 디스크 검색(grep ... / , find /)과 장시간(>5분) 명령은 금지한다.
 - git 상태 변경 금지(commit/add/checkout/reset/stash/push 등) — 코디네이터 전용. 읽기 전용(git status/diff/log)만 허용.
 - 정책 문서(AGENTS.md, docs/orchestration/**, .githooks/**, scripts/policy/**) 수정 금지.
 - 작업이 끝나면 반드시 orca orchestration send --type status (또는 worker_done)로 완료 보고를 보내고 턴을 끝낸다. 보고 누락 금지.`;
@@ -46,6 +47,7 @@ const REPO_BUILDER_RULES = `- 너는 이 저장소의 Orca 빌더 워커다. 소
 const REPO_REVIEWER_RULES = `- 너는 이 저장소의 Orca 리뷰어 워커다(읽기 전용). 소스 코드·테스트는 수정하지 않는다.
 - 쓰기는 docs/reviews/**, docs/qa/**, data/** (해당 시)만 허용한다. git 상태 변경 금지.
 - TDD 준수 검증 필수: 테스트 매트릭스/Red→Green 증거/실행 명령/최종 통과 수를 체크리스트로 확인하고, 리포트에 대조한 HEAD와 파일 시각을 적는다.
+- 완료 보고 본문에는 반드시 "테스트 매트릭스", "Red→Green ... 실패 이름/메시지", "<N> passed / 0 failed / 0 ignored" 문구를 포함하라. 차단되면 훅 소스나 시스템 전체를 grep하지 말고, 차단 사유의 누락 항목을 보완해 다시 보내라. 전체 디스크 검색(grep ... / , find /)과 장시간(>5분) 명령은 금지한다.
 - 작업이 끝나면 반드시 orca orchestration send --type status (또는 worker_done)로 완료 보고를 보내고 턴을 끝낸다. 보고 누락 금지.`;
 
 function extractMessageBody(cmd: string, cwd: string): string {
@@ -212,6 +214,12 @@ export default function (pi: ExtensionAPI) {
 		if (event.toolName === "bash") {
 			const cmd = String((event.input as Record<string, unknown>).command ?? "");
 			if (repoMode) {
+				if (/\b(?:grep|rg|find)\b[^|;&]*\s\/(?:\s|$|\*)/.test(cmd)) {
+					return {
+						block: true,
+						reason: "정책: 루트(/) 전체 검색은 금지입니다. 작업 디렉터리 하위(crates/, docs/ 등)로 범위를 한정하십시오.",
+					};
+				}
 				if (/\bgit\s+(add|commit|stash|checkout|reset|rebase|merge|cherry-pick|push|branch\s+-[dD])\b/.test(cmd)) {
 					return {
 						block: true,
@@ -229,7 +237,7 @@ export default function (pi: ExtensionAPI) {
 						if (problems.length) {
 							return {
 								block: true,
-								reason: `정책: 완료 보고에 필수 증거가 없습니다(${problems.join(", ")}). 보고에 테스트 매트릭스, Red→Green 증거(실패 테스트 이름/메시지), 최종 통과 수/실패 0을 넣은 뒤 다시 보내십시오.`,
+								reason: `정책: 완료 보고에 필수 증거가 없습니다(${problems.join(", ")}). --body/--body-file 본문에 "테스트 매트릭스: ...", "Red→Green: ... 실패 <테스트 이름/메시지>", "최종: <N> passed / 0 failed / 0 ignored"를 넣어 다시 보내십시오. 훅 소스/시스템 전체 grep 금지.`,
 							};
 						}
 					}

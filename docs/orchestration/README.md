@@ -96,3 +96,10 @@
   - E2E: CLI 페이지 1~3 `3 done / 0 failed`, CoreML 오류 0건, 페이지 3 실제 LLM 13.1s·inpaint 38.2s 성공; `--force` 페이지 1 실제 LLM 734ms `cache_hit=false` EXIT=0; 서버 8799 `/api/health` ok; 산출물 모두 존재. (`TRANSLATE_JAP_ML_EP=coreml` opt-in은 여전히 CoreML EP 오류 재현 — 기본 CPU 고정으로 회피.)
   - 코디네이터 독립 검증: `cargo test --workspace` 176 passed / 0 failed / 1 ignored.
   - 사용자 승인 선택: **P2/P3 먼저 수정 후 커밋**. `docs/orchestration/specs/34-builder-ml-review-cleanup.md`를 `worker_start.py`로 시작 — Builder-ML 후속 `ctx_dc8d1ff895f2`(flint-v1.1:free, `term_7cf37ffd-cfb5-49ff-b272-8091eaa4d1ea`).
+- 2026-12-18: **Builder-ML P2/P3 정리 완료·검수** (`ctx_dc8d1ff895f2`, flint-v1.1:free, 핵심 등급):
+  - 워커가 P2(비테스트 `expect()` 2곳 제거, 테스트 env RAII 가드)·P3(무의미 테스트 제거 + `pool_size_from_value` 순수 함수와 assertion 테스트)를 수정하고 `/tmp/orca_reports/builder_ml_p2_p3_report.md`에 전체 보고서(테스트 매트릭스, Red→Green 3건, 최종 50 passed)를 작성.
+  - **자동 강제 훅 오차단 사고**: 완료 메시지 본문을 3문장 요약으로만 보내자 pi 정책 훅이 "테스트 매트릭스 누락"으로 `worker_done`을 차단 → 모델이 차단 문자열의 출처를 찾으려 루트 `/` 전체 grep을 실행(약 52분 정체). 코디네이터가 `orca terminal send --interrupt`로 중단했고 워커는 미보고 종료. 작업 산출물과 전체 보고서는 보존되어 있어 코디네이터가 직접 검증·수락.
+  - 코디네이터 검증: `cargo test -p translate-jap-ml` **50 passed / 0 failed / 0 ignored**, `cargo test --workspace` **182 passed / 0 failed / 1 ignored**. 비테스트 `unwrap()/expect()` 잔존 0(`unwrap_or`만 존재), `unsafe` 없음. `docs/reviews/ml-coreml-fix-review.md` P2 2건·P3 1건 모두 해소.
+  - 재발 방지로 `scripts/hooks/orca-worker-mode.ts` 규칙/차단 사유에 필수 문구 예시를 보강하고 루트 `/` 전체 검색 및 장시간 명령을 금지, `install_hooks.sh`로 동기화.
+  - `METRICS.md` 행 기록(first-pass N — 훅 오차단, 코드 rework 0, 테스트 +6).
+- 2026-12-18: **Reviewer-Quality 시작** (`ctx_c2349ed278eb`, nemotron-3.5-super-vl:free, `specs/35-reviewer-quality-bench.md`): 10페이지 OCR/번역/시각 품질 정량 + 36페이지 속도(P50/P95)·메모리 측정. 결과 후 `specs/36-reviewer-translation-engine-spike.md`(무료 번역엔진 vs LLM 단독 vs 하이브리드 비교, 탐색)를 이어서 실행 예정.
