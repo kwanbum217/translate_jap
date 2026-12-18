@@ -299,13 +299,18 @@ pub(crate) fn validate_partial(
 /// Normalize known Japanese typography artifacts while preserving intentional Korean
 /// punctuation, ASCII ellipses, symbols, digits, Latin abbreviations, and other text.
 /// Two or more Japanese middle dots become `…`; a single one becomes `·`. A prolonged
-/// sound mark adjacent to Hangul is removed. Number validation compares digit sequences
-/// (ASCII/fullwidth digits normalized to ASCII); Korean number words are not accepted.
+/// sound mark adjacent to Hangul and isolated Japanese small kana artifacts are removed.
+/// Number validation compares digit sequences (ASCII/fullwidth digits normalized to ASCII) and
+/// accepts Korean numeral words for 0..=99; Japanese small kana artifacts are stripped.
 pub(crate) fn normalize_ko_text(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::new();
     let mut i = 0;
     while i < chars.len() {
+        if is_small_japanese_kana(chars[i]) {
+            i += 1;
+            continue;
+        }
         if chars[i] == '・' {
             let start = i;
             while i < chars.len() && chars[i] == '・' {
@@ -333,7 +338,18 @@ pub(crate) fn normalize_ko_text(text: &str) -> String {
         out.push(chars[i]);
         i += 1;
     }
+    while out.contains("  ") {
+        out = out.replace("  ", " ");
+    }
     out
+}
+
+fn is_small_japanese_kana(c: char) -> bool {
+    matches!(c,
+        'っ' | 'ッ' |
+        'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'ゃ' | 'ゅ' | 'ょ' | 'ゎ' |
+        'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ャ' | 'ュ' | 'ョ' | 'ヮ' | 'ヵ' | 'ヶ'
+    )
 }
 
 fn is_hangul(c: char) -> bool {
@@ -666,6 +682,33 @@ mod tests {
                 normalize_ko_text(&normalize_ko_text(source)),
                 normalize_ko_text(source)
             );
+        }
+    }
+
+    #[test]
+    fn removes_small_tsu_and_small_a_from_korean_translation_artifacts() {
+        let cases = [
+            ("둘 다... 함께... 있잖아... っ♡", "둘 다... 함께... 있잖아... ♡"),
+            ("정말... 건강하고... っ대단한... 거... ♡", "정말... 건강하고... 대단한... 거... ♡"),
+            ("모우... っ 안 돼요 っ♡", "모우... 안 돼요 ♡"),
+            ("도…ッ 어떻게…했ッ…!?", "도… 어떻게…했…!?"),
+            ("하ぁ", "하"),
+        ];
+        for (source, expected) in cases {
+            let normalized = normalize_ko_text(source);
+            assert_eq!(normalized, expected, "source={source:?}");
+            assert!(!has_japanese_kana(&normalized), "source={source:?}");
+            let json = format!(r#"{{"translations":[{{"id":0,"ko":{}}}]}}"#, serde_json::to_string(source).unwrap());
+            assert!(validate_response(&json, &[0]).is_ok(), "source={source:?}");
+            assert_eq!(normalize_ko_text(&normalized), normalized);
+        }
+    }
+
+    #[test]
+    fn preserves_other_japanese_kana_while_removing_small_tsu() {
+        for source in ["こんにちは", "ママ", "있잖아 こんにちは", "っこんにちは", "ママ♪", "カタカナ", "ｶﾀｶﾅ"] {
+            let json = format!(r#"{{"translations":[{{"id":0,"ko":{}}}]}}"#, serde_json::to_string(source).unwrap());
+            assert!(matches!(validate_response(&json, &[0]), Err(issues) if issues.iter().any(|issue| matches!(issue, ValidationIssue::JapaneseRemains { .. }))), "source={source:?}");
         }
     }
 
