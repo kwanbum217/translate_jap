@@ -251,19 +251,37 @@ fn balanced_end(s: &str, start: usize) -> Option<usize> {
     None
 }
 
+/// Characters in `issue.text` that triggered the issue: phonetic kana for
+/// [`ValidationIssue::JapaneseRemains`], CJK ideographs for
+/// [`ValidationIssue::ChineseMix`]. Each occurrence is listed in order, so a
+/// repeated character appears repeatedly. Empty for issues without text.
+pub(crate) fn offending_chars(issue: &ValidationIssue) -> Vec<char> {
+    match issue {
+        ValidationIssue::JapaneseRemains { text, .. } => {
+            text.chars().filter(|c| is_japanese_kana(*c)).collect()
+        }
+        ValidationIssue::ChineseMix { text, .. } => {
+            text.chars().filter(|c| is_cjk_unified(*c)).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 fn has_japanese_kana(s: &str) -> bool {
-    s.chars().any(|c| {
-        matches!(c,
-            // Hiragana: U+3041..=U+3096 (excluding U+3040 unassigned, U+3097..U+309F archaic/iteration marks)
-            '\u{3041}'..='\u{3096}' |
-            // Katakana: U+30A1..=U+30FA (excluding U+30A0, U+30FB middle dot, U+30FC prolonged sound, U+30FD..U+30FF symbols)
-            '\u{30A1}'..='\u{30FA}' |
-            // Katakana Phonetic Extensions: U+31F0..=U+31FF
-            '\u{31F0}'..='\u{31FF}' |
-            // Halfwidth Katakana: U+FF66..=U+FF9D (excluding U+FF61..U+FF65 halfwidth punctuation)
-            '\u{FF66}'..='\u{FF9D}'
-        )
-    })
+    s.chars().any(is_japanese_kana)
+}
+
+fn is_japanese_kana(c: char) -> bool {
+    matches!(c,
+        // Hiragana: U+3041..=U+3096 (excluding U+3040 unassigned, U+3097..U+309F archaic/iteration marks)
+        '\u{3041}'..='\u{3096}' |
+        // Katakana: U+30A1..=U+30FA (excluding U+30A0, U+30FB middle dot, U+30FC prolonged sound, U+30FD..U+30FF symbols)
+        '\u{30A1}'..='\u{30FA}' |
+        // Katakana Phonetic Extensions: U+31F0..=U+31FF
+        '\u{31F0}'..='\u{31FF}' |
+        // Halfwidth Katakana: U+FF66..=U+FF9D (excluding U+FF61..U+FF65 halfwidth punctuation)
+        '\u{FF66}'..='\u{FF9D}'
+    )
 }
 
 fn is_cjk_unified(c: char) -> bool {

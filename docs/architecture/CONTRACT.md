@@ -111,7 +111,7 @@ pub fn now_unix() -> i64; pub fn new_id() -> String;
 ```rust
 pub const PROMPT_VERSION: &str = "v1";
 
-pub struct LlmConfig { pub base_url: String, pub model: String, pub num_ctx: u32 /*8192*/, pub temperature: f32 /*0.2*/, pub num_predict: u32 /*1024*/, pub timeout_secs: u64 /*180*/ }
+pub struct LlmConfig { pub base_url: String, pub model: String, pub num_ctx: u32 /*8192*/, pub temperature: f32 /*0.2*/, pub num_predict: u32 /*4096; translate_page는 max(cfg,4096)을 num_ctx로 상한*/ , pub timeout_secs: u64 /*180*/ }
 impl Default for LlmConfig { ... } // env 미사용: 기본값 하드코딩 (AppConfig 값으로 덮어씀)
 pub struct OllamaClient { /* Clone 가능 */ }
 impl OllamaClient {
@@ -128,7 +128,7 @@ impl OllamaClient {
 }
 
 pub struct ChatMessage { pub role: String, pub content: String } // system/user/assistant 생성자
-pub struct ChatOptions { pub temperature: f32, pub num_predict: u32 } // Default: 0.2 / 1024
+pub struct ChatOptions { pub temperature: f32, pub num_predict: u32 } // Default: 0.2 / 4096
 pub struct ChatResult { pub content: String, pub prompt_eval_count: Option<u64>, pub eval_count: Option<u64>, pub total_duration_ns: Option<u64>, pub load_duration_ns: Option<u64>, pub prompt_eval_duration_ns: Option<u64>, pub eval_duration_ns: Option<u64> }
 
 pub struct LlmHealth { pub ok: bool, pub error: Option<String>, pub base_url: String, pub model: String, pub ollama_version: Option<String>, pub model_loaded: bool, pub processor: Option<String>, pub size_vram: Option<u64>, pub size_total: Option<u64>, pub context_length: Option<u32> }
@@ -154,8 +154,9 @@ pub enum ValidationIssue { InvalidJson(String), MissingId(i64), UnexpectedId(i64
 /// 응답(content)을 파싱/검증하여 Translation 목록 반환. 실패 시 모든 이슈 Vec.
 pub fn validate_response(content: &str, expected_ids: &[i64]) -> Result<Vec<Translation>, Vec<ValidationIssue>>;
 
-/// 페이지 번역: build_messages → chat(format=schema) → validate. 실패 시 1회 재시도(교정 메시지 추가, temperature 0.1).
-/// 재시도도 실패하면 LlmError::Validation { attempts, issues, raw } 반환. 성공 시 attempts(1 또는 2).
+/// 페이지 번역: build_messages → chat(format=schema) → validate. 실패 시 최대 2회 재시도(총 3회 시도): 1차 temperature 0.1, 2차 0.3, 매 실패마다 최신 raw와 교정 메시지 누적.
+/// 페이지 출력 예산 num_predict = max(config, 4096), num_ctx(8192)로 상한.
+/// 최종 실패 시 LlmError::Validation { attempts: 3, issues, raw } 반환. 성공 시 attempts(1~3).
 pub async fn translate_page(client: &OllamaClient, input: &PageInput) -> Result<TranslateOutcome, LlmError>;
 ```
 
@@ -211,6 +212,9 @@ pub struct TextRegion { pub bbox: BBox, pub class: RegionClass, pub confidence: 
 /// 같은 말풍선의 여러 줄 병합(근접/정렬된 박스 union) + 일본어 만화 읽기 순서(상→하, 우→좌) 정렬.
 /// 너무 작은 노이즈 박스(예: 12px 미만 변)는 제거. 반환 순서가 페이지 읽기 순서.
 pub fn group_and_order(regions: Vec<DetectedRegion>, width: u32, height: u32) -> Vec<TextRegion>;
+/// Detector가 세로로 적층된 말풍선을 한 tall strip(height > width*2 && height>=200)으로 모은 경우,
+/// bbox 내부 마스크의 y-row 투영에서 빈 행 구간(>= max(24, width*0.12))을 분할 경계로 사용해 별도 텍스트 블록으로 나눈다(16px 미만 조각·마스크 없는 tall 박스는 드롭, 결과는 만화 읽기 순서).
+pub fn split_tall_regions(regions: Vec<TextRegion>, mask: &GrayImage) -> Vec<TextRegion>;
 
 pub struct MangaOcr { ... } // Send + Sync. 내부 decoder 세션 풀(기본 4개, env TRANSLATE_JAP_OCR_POOL 로 조정 가능)로 병렬 recognize 지원.
 impl MangaOcr {
@@ -233,7 +237,7 @@ pub fn dilate_mask(mask: &GrayImage, radius: u32) -> GrayImage;
 ```
 
 **검증 요구사항 (필수)**
-- `cargo test -p translate-jap-ml` (단위 테스트: `group_and_order` 합성 박스 병합/정렬 — 세로 텍스트 인접 열은 병합 금지, 가로 텍스트 조각만 가로 병합, 고 IoU cross-class 중복 제거 —, `dilate_mask`, `ModelPaths::missing`, NMS/후처리 순수 함수, LaMa coarse/windowed 창/마스크 매핑, EP 선택).
+- `cargo test -p translate-jap-ml` (단위 테스트: `group_and_order` 합성 박스 병합/정렬 — 세로 텍스트 인접 열은 병합 금지, 가로 텍스트 조각만 가로 병합, 고 IoU cross-class 중복 제거 —, `split_tall_regions` tall strip 마스크 y-공백 분할/짧은 공백·가로·짧은 박스 미분할/읽기 순서, `dilate_mask`, `ModelPaths::missing`, NMS/후처리 순수 함수, LaMa coarse/windowed 창/마스크 매핑, EP 선택).
 - 성능: LaMa coarse 1회 추론으로 페이지당 ~1.1초(기준선 40~84초). 품질 비교용 고해상도 경로는 `TRANSLATE_JAP_LAMA_MODE=windowed`로 선택 가능.
 - 실제 모델 E2E 예제 `examples/probe.rs`: 인자로 이미지 경로(기본 `$HOME/Downloads/山姫の実 好美 第3話/01.webp`)와 `--models-dir data/models` 를 받아
   1) Detector → 원 박스 수, group_and_order 결과 수/좌표, 마스크 저장(`data/debug/detect-mask.png`),
@@ -325,11 +329,11 @@ cache(k TEXT PRIMARY KEY, v TEXT NOT NULL, created_at INTEGER NOT NULL);
 
 단계(실패 시 해당 페이지 `status='failed'`, `error=...` 저장 후 Err 반환; 배치 루프는 계속):
 1. **Decode**: DB page + book 로드, 원본 파일 읽기/디코드(RGB). `decode_ms`.
-2. **Detect**: `detect_cache_key(image_sha)` 로 cache 테이블 확인 → 있으면 regions JSON + 마스크 파일(`data/cache/masks/{sha}.png`) 재사용. 없으면 `Detector::detect(conf=config.detector_conf, nms=config.detector_nms)` → `group_and_order` → 캐시 저장. 마스크는 `dilate_mask(mask, 2)` 결과를 `data/cache/masks/{image_sha}.png` 로 저장. (이후 인페인팅에 사용). `detect_ms`.
+2. **Detect**: `detect_cache_key(image_sha)` 로 cache 테이블 확인 → 있으면 regions JSON + 마스크 파일(`data/cache/masks/{sha}.png`) 재사용. 없으면 `Detector::detect(conf=config.detector_conf, nms=config.detector_nms)` → `group_and_order` → 캐시 저장. 마스크는 `dilate_mask(mask, 2)` 결과를 `data/cache/masks/{image_sha}.png` 로 저장. 캐시 로드/신규 검출 공통으로 `split_tall_regions(regions, &mask)`(세로 적층 말풍선 tall strip을 마스크 y-공백으로 분할) → `filter_regions_by_mask`(bbox 내 마스크 픽셀 0인 오검출 제거) 후 OCR/upsert에 사용한다. detect 캐시 키/포맷은 그대로 둔다. `detect_ms`.
 3. **Regions upsert**: `NewRegion { idx, bbox, class, confidence }` 로 DB upsert. 기존 region id 유지 필요(편집 보존). `idx` 재할당(0..n-1).
 4. **OCR**: 각 region bbox 를 `bbox.pad(4.0, w, h)` 후 정수 크롭(경계 clamp). 캐시 키 `ocr_cache_key(image_sha, &bbox)` → 있으면 jp 재사용, 없으면 `MangaOcr::recognize` → 캐시. OCR은 region 병렬 처리(`spawn_blocking` + `rayon`/thread pool, `MangaOcr` 내부 풀 활용). 빈 문자열/공백만 → jp=None 처리하고 번역 대상에서 제외(또는 유지하되 번역 스킵). `ocr_ms`. 페이지 status `ocr_done`, `page.ocr` 이벤트(배치 실행 중이면).
 5. **Translate**: 번역 대상 regions (jp 비어있지 않은 것) → `PageInput { regions: [{id: region.idx, jp, class}], glossary: match_glossary(global+book scope, texts), previous: 이전 페이지(idx-1) regions 의 ko 마지막 최대 4줄(렌더된 텍스트만) }`. `llm::cache_key(model, &input)` → cache hit && !force 이면 사용. 아니면 `translate_page(&ollama, &input)` → cache 저장. 결과 ko 를 region.idx 로 매핑해 DB 저장. `translate_ms`. `cache_hit` bool. `page.translated` 이벤트.
-6. **Inpaint (번역과 중첩 실행)**: `clean_bg_cache_key(image_sha, mask_sha)` 로 `data/cache/clean/{key}.png` 확인. 없으면 `Lama::inpaint(&img, &mask)` (spawn_blocking) → 저장. PNG 인코딩/파일 쓰기 등 블로킹 I/O는 spawn_blocking으로 오프로드한다. 실패 시 fallback: 원본의 마스크 영역을 흰색(255)으로 채운 이미지로 계속 진행(경고 로그). `inpaint_ms`. 5(Translate)와 6(Inpaint)은 OCR/영역 upsert 이후 **동시에 실행**하며 페이지 상태 전이(`translated`→`rendered`)와 이벤트 순서는 유지한다. `timings.translate_ms`/`inpaint_ms`는 각 단계의 개별 실제 작업 시간, `total_ms`는 벽시계 총합.
+6. **Inpaint (번역과 중첩 실행)**: 검출 영역 중 detector 마스크 픽셀이 bbox 안에 0개인 영역은 OCR/번역 전에 제거한다. 인페인트 마스크는 번역 대상(jp 비공백) 영역 bbox를 6px pad로 확장한 부분만 보존하도록 스코프하며(원본 detect 마스크 파일은 유지), `clean_bg_cache_key(image_sha, scoped_mask_sha)` 로 `data/cache/clean/{key}.png` 확인. 스코프 결과가 빈 마스크면 LaMa/흰색 폴백과 캐시 저장을 생략하고 원본 유지. 없으면 `Lama::inpaint(&img, &scoped_mask)` (spawn_blocking) → 저장. PNG 인코딩/파일 쓰기 등 블로킹 I/O는 spawn_blocking으로 오프로드한다. 실패 시 fallback: 원본의 마스크 영역을 흰색(255)으로 채운 이미지로 계속 진행(경고 로그). `inpaint_ms`. 5(Translate)와 6(Inpaint)은 OCR/영역 upsert 이후 **동시에 실행**하며 페이지 상태 전이(`translated`→`rendered`)와 이벤트 순서는 유지한다. `timings.translate_ms`/`inpaint_ms`는 각 단계의 개별 실제 작업 시간, `total_ms`는 벽시계 총합.
 7. **Typeset**: `RenderRegion` 목록 (ko 비어있지 않은 regions) → `render_page(&clean_bg, &regions, &RenderOptions{font_path: config.font_path, ..Default})`. 결과를 `encode_webp` → `books/{book_id}/translated/{idx:03}.webp`, `thumbnail(…,1280)` → `thumbs/{idx:03}.webp` 저장. DB page `status=rendered`, translated_path, thumb_path, error=NULL. render cache key 를 cache 테이블에 저장. `page.rendered` 이벤트. `typeset_ms`(렌더+저장). 총 `total_ms` 로그(info!).
 - **CLI 단일 페이지/배치와 API 작업은 동일한 `PageEngine`/`process_page` 를 사용**한다.
 - **실패 페이지 출력 폴백**: CLI 산출물은 `translated_path`가 없거나 파일이 없는 실패 페이지에 대해 원본 이미지를 WebP로 인코딩해 `{out}/pages/{idx+1:03}.webp`로 포함하고 CBZ/번역 문서에도 포함한다(페이지 수/순서 보존). DB `status='failed'`/`error`, `summary.failed`, exit code 2 계약은 변경하지 않는다.

@@ -13,7 +13,7 @@ pub use error::{MlError, Result};
 pub use lama::Lama;
 pub use ocr::MangaOcr;
 pub use paths::ModelPaths;
-pub use postprocess::{dilate_mask, group_and_order, DetectedRegion, TextRegion};
+pub use postprocess::{dilate_mask, group_and_order, split_tall_regions, DetectedRegion, TextRegion};
 
 use std::sync::OnceLock;
 

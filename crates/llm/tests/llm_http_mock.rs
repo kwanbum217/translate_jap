@@ -89,6 +89,67 @@ async fn translate_page_propagates_empty_content_without_retry() {
 }
 
 #[tokio::test]
+async fn translate_page_request_uses_page_output_budget() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![chat_response(r#"{"translations":[{"id":0,"ko":"안녕."}]}"#)],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let input = sample_input();
+    translate_page(&client, &input).await.expect("should succeed");
+    let body = chat_body_json(&mock.requests()[0]);
+    let num_predict = body["options"]["num_predict"].as_u64().expect("num_predict");
+    assert!(num_predict >= 4096, "page output budget too small: {num_predict}");
+    assert_eq!(body["options"]["num_ctx"].as_u64(), Some(8192));
+}
+
+#[tokio::test]
+async fn translate_page_budget_floor_overrides_small_config() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![chat_response(r#"{"translations":[{"id":0,"ko":"안녕."}]}"#)],
+    );
+    let mut cfg = translate_jap_llm::LlmConfig::default();
+    cfg.base_url = format!("http://{}", mock.addr);
+    cfg.num_predict = 1024;
+    let client = OllamaClient::with_config(cfg);
+    let input = sample_input();
+    translate_page(&client, &input).await.expect("should succeed");
+    let body = chat_body_json(&mock.requests()[0]);
+    let num_predict = body["options"]["num_predict"].as_u64().expect("num_predict");
+    assert!(
+        num_predict >= 4096,
+        "configured 1024 must not shrink the page budget: {num_predict}"
+    );
+}
+
+#[tokio::test]
+async fn translate_page_budget_never_exceeds_num_ctx() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![chat_response(r#"{"translations":[{"id":0,"ko":"안녕."}]}"#)],
+    );
+    let mut cfg = translate_jap_llm::LlmConfig::default();
+    cfg.base_url = format!("http://{}", mock.addr);
+    cfg.num_ctx = 2048;
+    let client = OllamaClient::with_config(cfg);
+    let input = sample_input();
+    translate_page(&client, &input).await.expect("should succeed");
+    let body = chat_body_json(&mock.requests()[0]);
+    let num_predict = body["options"]["num_predict"].as_u64().expect("num_predict");
+    assert!(
+        num_predict <= 2048,
+        "num_predict must not exceed num_ctx: {num_predict}"
+    );
+}
+
+#[tokio::test]
 async fn translate_page_retry_success_uses_corrective_message_and_temperature_0_1() {
     let (v, p) = version_ps();
     let mock = spawn_mock(
@@ -134,12 +195,56 @@ async fn translate_page_retry_success_uses_corrective_message_and_temperature_0_
 }
 
 #[tokio::test]
-async fn translate_page_retry_failure_returns_validation_error_after_two_attempts() {
+async fn translate_page_second_retry_success_uses_temperature_0_3() {
     let (v, p) = version_ps();
     let mock = spawn_mock(
         v,
         p,
         vec![
+            chat_response(r#"{"translations":[]}"#),
+            chat_response(r#"{"translations":[]}"#),
+            chat_response(r#"{"translations":[{"id":0,"ko":"안녕."}]}"#),
+        ],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let input = sample_input();
+    let out = translate_page(&client, &input)
+        .await
+        .expect("second retry should succeed");
+    assert_eq!(out.attempts, 3);
+
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 3);
+    let temps: Vec<f64> = reqs
+        .iter()
+        .map(|r| chat_body_json(r)["options"]["temperature"].as_f64().expect("temp"))
+        .collect();
+    assert!((temps[0] - 0.2).abs() < 1e-6, "attempt 1 temp: {temps:?}");
+    assert!((temps[1] - 0.1).abs() < 1e-6, "retry 1 temp: {temps:?}");
+    assert!((temps[2] - 0.3).abs() < 1e-6, "retry 2 temp: {temps:?}");
+
+    // The second retry accumulates both raw responses and both corrections.
+    let contents = message_contents(&reqs[2]);
+    let corrections = contents
+        .iter()
+        .filter(|c| c.contains("이전 응답에 문제가 있습니다"))
+        .count();
+    assert_eq!(corrections, 2, "expected two corrective messages: {contents:?}");
+    let assistant_raws = contents
+        .iter()
+        .filter(|c| c.as_str() == r#"{"translations":[]}"#)
+        .count();
+    assert_eq!(assistant_raws, 2, "expected two echoed raw responses: {contents:?}");
+}
+
+#[tokio::test]
+async fn translate_page_retry_failure_returns_validation_error_after_three_attempts() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![
+            chat_response(r#"{"translations":[]}"#),
             chat_response(r#"{"translations":[]}"#),
             chat_response(r#"{"translations":[]}"#),
         ],
@@ -148,20 +253,20 @@ async fn translate_page_retry_failure_returns_validation_error_after_two_attempt
     let input = sample_input();
     let err = translate_page(&client, &input)
         .await
-        .expect_err("second attempt should fail validation");
+        .expect_err("third attempt should fail validation");
     match err {
         LlmError::Validation {
             attempts,
             issues,
             raw,
         } => {
-            assert_eq!(attempts, 2);
+            assert_eq!(attempts, 3);
             assert!(issues.iter().any(|i| matches!(i, ValidationIssue::MissingId(0))));
             assert_eq!(raw, r#"{"translations":[]}"#);
         }
         other => panic!("expected LlmError::Validation, got {other:?}"),
     }
-    assert_eq!(mock.requests().len(), 2);
+    assert_eq!(mock.requests().len(), 3);
 }
 
 #[tokio::test]

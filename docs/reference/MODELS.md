@@ -58,7 +58,7 @@
   {
     "model": "<model>", "messages": [...], "stream": false, "think": false, "keep_alive": -1,
     "format": { /* JSON schema */ },
-    "options": { "num_ctx": 8192, "temperature": 0.2, "num_predict": 1024 }
+    "options": { "num_ctx": 8192, "temperature": 0.2, "num_predict": 4096 }
   }
   ```
 - 응답 JSON: `message.content`, `prompt_eval_count`, `eval_count`, `total_duration`, `load_duration`, `prompt_eval_duration`, `eval_duration` (ns 단위).

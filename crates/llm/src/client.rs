@@ -5,7 +5,7 @@ use tracing::{debug, warn};
 use translate_jap_core::config::normalize_ollama_url;
 
 use crate::prompt::{build_messages, translation_json_schema};
-use crate::validate::validate_response_for_input;
+use crate::validate::{offending_chars, validate_response_for_input};
 use crate::{
     ChatMessage, ChatOptions, ChatResult, LlmError, LlmHealth, PageInput, TranslateOutcome,
     ValidationIssue,
@@ -16,7 +16,13 @@ pub const DEFAULT_MODEL: &str = "richardyoung/qwen4-35b-a3b-rebel-think-uncensor
 pub const DEFAULT_BASE_URL: &str = "http://localhost:11434";
 pub const DEFAULT_NUM_CTX: u32 = 8192;
 pub const DEFAULT_TEMPERATURE: f32 = 0.2;
-pub const DEFAULT_NUM_PREDICT: u32 = 1024;
+/// Output-token budget for page translation. Large pages (11-19 regions, long JP
+/// text) produced truncated JSON at 1024, so the page budget has a hard floor.
+pub const DEFAULT_NUM_PREDICT: u32 = 4096;
+/// Temperatures for retry 1 and retry 2 (attempt 1 uses the configured temperature).
+pub const RETRY_TEMPERATURES: [f32; 2] = [0.1, 0.3];
+/// First attempt plus up to two corrective retries.
+pub const MAX_TRANSLATE_ATTEMPTS: u32 = 3;
 pub const DEFAULT_TIMEOUT_SECS: u64 = 180;
 
 /// Runtime configuration for the Ollama client.
@@ -328,70 +334,72 @@ struct ChatResponseMessage {
 }
 
 /// Translate a page: build messages -> chat (format=schema) -> validate.
-/// On validation failure retry once with corrective message and temperature 0.1.
-/// Returns `LlmError::Validation` after the second failure.
+///
+/// Up to three attempts: the first uses the configured temperature, retry 1 uses
+/// 0.1 and retry 2 uses 0.3. After each validation failure the raw response and a
+/// corrective message naming the issues are appended to the conversation, and the
+/// next attempt uses the same output budget. Returns
+/// `LlmError::Validation { attempts: 3, .. }` after the last failure.
 pub async fn translate_page(
     client: &OllamaClient,
     input: &PageInput,
 ) -> Result<TranslateOutcome, LlmError> {
     let mut messages = build_messages(input);
     let format = Some(translation_json_schema());
+    let num_predict = page_num_predict(client.cfg.num_predict, client.cfg.num_ctx);
 
-    // Attempt 1
-    let opts1 = ChatOptions {
-        temperature: client.cfg.temperature,
-        num_predict: client.cfg.num_predict,
-    };
-    let result1 = client.chat(&messages, format.clone(), &opts1).await?;
-    let raw1 = result1.content.clone();
-    match validate_response_for_input(&raw1, input) {
-        Ok(translations) => {
-            return Ok(TranslateOutcome {
-                translations,
-                attempts: 1,
-                raw: raw1,
-                usage: Some(result1),
-            });
-        }
-        Err(issues1) => {
-            warn!(attempt = 1, issues = ?issues1, "translation validation failed, retrying");
-            // Attempt 2: append corrective message
-            let correction = build_correction_message(&issues1);
-            messages.push(ChatMessage::assistant(raw1.clone()));
-            messages.push(ChatMessage::user(correction));
-            let opts2 = ChatOptions {
-                temperature: 0.1,
-                num_predict: client.cfg.num_predict,
-            };
-            let result2 = client.chat(&messages, format, &opts2).await?;
-            let raw2 = result2.content.clone();
-            match validate_response_for_input(&raw2, input) {
-                Ok(translations) => {
-                    return Ok(TranslateOutcome {
-                        translations,
-                        attempts: 2,
-                        raw: raw2,
-                        usage: Some(result2),
-                    });
-                }
-                Err(issues2) => {
-                    warn!(attempt = 2, issues = ?issues2, "translation validation failed after retry");
+    let mut attempt: u32 = 0;
+    loop {
+        attempt += 1;
+        let temperature = match attempt {
+            1 => client.cfg.temperature,
+            2 => RETRY_TEMPERATURES[0],
+            _ => RETRY_TEMPERATURES[1],
+        };
+        let opts = ChatOptions {
+            temperature,
+            num_predict,
+        };
+        let result = client.chat(&messages, format.clone(), &opts).await?;
+        let raw = result.content.clone();
+        match validate_response_for_input(&raw, input) {
+            Ok(translations) => {
+                return Ok(TranslateOutcome {
+                    translations,
+                    attempts: attempt,
+                    raw,
+                    usage: Some(result),
+                });
+            }
+            Err(issues) => {
+                if attempt >= MAX_TRANSLATE_ATTEMPTS {
+                    warn!(attempt, issues = ?issues, "translation validation failed after retries");
                     return Err(LlmError::Validation {
-                        attempts: 2,
-                        issues: issues2,
-                        raw: raw2,
+                        attempts: attempt,
+                        issues,
+                        raw,
                     });
                 }
+                warn!(attempt, issues = ?issues, "translation validation failed, retrying");
+                messages.push(ChatMessage::assistant(raw.clone()));
+                messages.push(ChatMessage::user(build_correction_message(&issues)));
             }
         }
     }
 }
 
-/// Corrective user message for the single retry. Lists each issue with its id, the
-/// offending text, and a concrete fix; asks for the full JSON object again (not a diff).
+/// Output-token budget for a page request: the configured value is a floor-aware
+/// budget (never below [`DEFAULT_NUM_PREDICT`]) and never exceeds `num_ctx`.
+fn page_num_predict(configured: u32, num_ctx: u32) -> u32 {
+    configured.max(DEFAULT_NUM_PREDICT).min(num_ctx)
+}
+
+/// Corrective user message for a retry. Lists each issue with its id, the
+/// offending text and characters, and a concrete fix; asks for the full JSON
+/// object again (not a diff) and tells the model not to reuse the old answer.
 fn build_correction_message(issues: &[ValidationIssue]) -> String {
     let mut s = String::from(
-        "이전 응답에 문제가 있습니다. 아래 항목만 고쳐서 JSON 객체 하나로 다시 출력하세요. 설명/코드펜스/서론 금지.\n문제:\n",
+        "이전 응답에 문제가 있습니다. 아래 항목만 고쳐서 JSON 객체 하나로 다시 출력하세요. 설명/코드펜스/서론 금지. 이전 응답을 그대로 재사용하지 말고 다시 번역하세요.\n문제:\n",
     );
     for issue in issues {
         s.push_str("- ");
@@ -404,11 +412,21 @@ fn build_correction_message(issues: &[ValidationIssue]) -> String {
     s
 }
 
+/// `(문제 문자: 也, 好, 美)` for text-based issues, empty otherwise.
+fn offending_chars_hint(issue: &ValidationIssue) -> String {
+    let chars = offending_chars(issue);
+    if chars.is_empty() {
+        return String::new();
+    }
+    let list: Vec<String> = chars.iter().map(|c| c.to_string()).collect();
+    format!("(문제 문자: {})", list.join(", "))
+}
+
 /// One line per issue: the id (or the failing form), the offending text, and the fix.
 fn issue_fix_hint(issue: &ValidationIssue) -> String {
     match issue {
         ValidationIssue::InvalidJson(_) => {
-            "JSON 형식 오류: 설명 없이 JSON 객체 하나({\"translations\": [...]})만 출력하라.".to_string()
+            "JSON 형식 오류: 설명 없이 JSON 객체 하나만({\"translations\": [...]}) 출력하라.".to_string()
         }
         ValidationIssue::MissingId(id) => {
             format!("id {id}: 번역이 빠졌다. 이 id의 번역을 추가하라.")
@@ -423,10 +441,12 @@ fn issue_fix_hint(issue: &ValidationIssue) -> String {
             format!("id {id}: 번역이 비어 있다. 한국어 번역을 채워라.")
         }
         ValidationIssue::JapaneseRemains { id, text } => format!(
-            "id {id}: \"{text}\" 에 일본어 가나가 남아 있다. 가나를 한국어 발음이나 의성어/의태어로 바꿔라(예: 두근두근)."
+            "id {id}: \"{text}\" 에 일본어 가나가 남아 있다{}. 가나는 반드시 한국어 발음이나 의성어/의태어로 바꿔라(예: 두근두근).",
+            offending_chars_hint(issue)
         ),
         ValidationIssue::ChineseMix { id, text } => format!(
-            "id {id}: \"{text}\" 에 한자가 섞여 있다. 한자를 쓰지 말고 한글로만 번역하라."
+            "id {id}: \"{text}\" 에 한자가 섞여 있다{}. 한자를 쓰지 말고 반드시 한국어 한글로만 번역하라.",
+            offending_chars_hint(issue)
         ),
         ValidationIssue::TooLong { id, len } => {
             format!("id {id}: {len}자로 너무 길다. 원문 길이에 맞게 짧게 줄여라.")

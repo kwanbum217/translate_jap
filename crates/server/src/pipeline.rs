@@ -371,6 +371,111 @@ fn white_fill_mask(image: &image::RgbImage, mask: &image::GrayImage) -> image::R
     out
 }
 
+/// Padding (page px) applied around a translated region when scoping the
+/// inpainting mask.
+const MASK_SCOPE_PAD: f32 = 6.0;
+
+/// Count non-zero mask pixels inside `bbox`, clamped to the mask bounds.
+/// An empty or fully out-of-page bbox counts 0.
+fn mask_pixels_in_bbox(mask: &image::GrayImage, bbox: &BBox) -> u32 {
+    let (w, h) = mask.dimensions();
+    let x1 = bbox.x1.floor().max(0.0) as u32;
+    let y1 = bbox.y1.floor().max(0.0) as u32;
+    let x2 = (bbox.x2.ceil().max(0.0) as u32).min(w);
+    let y2 = (bbox.y2.ceil().max(0.0) as u32).min(h);
+    let mut count = 0;
+    for y in y1..y2 {
+        for x in x1..x2 {
+            if mask.get_pixel(x, y).0[0] > 0 {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// Split tall detector strips at mask gaps before OCR, so stacked bubbles are
+/// recognised one block at a time instead of one squashed crop.
+///
+/// Runs per region so unrelated regions keep their exact boxes, order and the
+/// cached `confidence` option (including `None`).
+fn split_cached_regions(
+    mask: &image::GrayImage,
+    regions: Vec<CachedRegion>,
+) -> Vec<CachedRegion> {
+    let mut out = Vec::with_capacity(regions.len());
+    for r in regions {
+        let text = ml::TextRegion {
+            bbox: r.bbox,
+            class: r.class,
+            confidence: r.confidence.unwrap_or(0.0),
+        };
+        for piece in ml::split_tall_regions(vec![text], mask) {
+            out.push(CachedRegion {
+                bbox: piece.bbox,
+                class: piece.class,
+                confidence: r.confidence,
+            });
+        }
+    }
+    out
+}
+
+/// Drop detector regions whose bbox covers no mask pixel (false positives).
+fn filter_regions_by_mask(
+    mask: &image::GrayImage,
+    regions: Vec<CachedRegion>,
+) -> Vec<CachedRegion> {
+    regions
+        .into_iter()
+        .filter(|r| mask_pixels_in_bbox(mask, &r.bbox) > 0)
+        .collect()
+}
+
+/// Bounding boxes of regions that are actually translation targets
+/// (non-empty Japanese text).
+fn translatable_boxes(regions: &[Region]) -> Vec<BBox> {
+    regions
+        .iter()
+        .filter(|r| {
+            r.jp.as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false)
+        })
+        .map(|r| r.bbox)
+        .collect()
+}
+
+/// Restrict `mask` to `boxes` expanded by `pad` (clamped to the page), keeping
+/// the original mask values. Pixels outside every box become 0, so text that
+/// was detected but not translated is left untouched by inpainting.
+fn scope_mask_to_regions(mask: &image::GrayImage, boxes: &[BBox], pad: f32) -> image::GrayImage {
+    let (w, h) = mask.dimensions();
+    let mut out = image::GrayImage::new(w, h);
+    if boxes.is_empty() || w == 0 || h == 0 {
+        return out;
+    }
+    let mut keep = vec![false; (w * h) as usize];
+    for bbox in boxes {
+        let padded = bbox.pad(pad, w as f32, h as f32);
+        let x1 = padded.x1.floor().max(0.0) as u32;
+        let y1 = padded.y1.floor().max(0.0) as u32;
+        let x2 = (padded.x2.ceil().max(0.0) as u32).min(w);
+        let y2 = (padded.y2.ceil().max(0.0) as u32).min(h);
+        for y in y1..y2 {
+            for x in x1..x2 {
+                keep[(y * w + x) as usize] = true;
+            }
+        }
+    }
+    for (x, y, pixel) in mask.enumerate_pixels() {
+        if keep[(y * w + x) as usize] {
+            out.put_pixel(x, y, *pixel);
+        }
+    }
+    out
+}
+
 impl PageEngine {
     /// Load detector/OCR/LaMa models and build the Ollama client.
     pub fn load(config: AppConfig, store: Store) -> Result<Self> {
@@ -589,6 +694,11 @@ impl PageEngine {
         // 2. Detect (with cache).
         let detect_start = Instant::now();
         let (detected, mask, _mask_hash) = self.detect_or_cache(&image, &image_sha).await?;
+        // Split tall stacked strips at mask gaps so OCR sees one text block per
+        // crop, then drop boxes with no mask pixel inside (false positives).
+        // Both steps run on cached detections too; the cache format is untouched.
+        let detected = split_cached_regions(&mask, detected);
+        let detected = filter_regions_by_mask(&mask, detected);
         timings.detect_ms = elapsed_ms(detect_start);
         check_cancelled(cancel)?;
 
@@ -685,9 +795,16 @@ impl PageEngine {
         // white-fill) overlap: the clean stage needs only image + mask, so
         // inpainting runs while the LLM request is in flight. Each stage
         // reports its own duration; `total_ms` stays wall-clock.
+        //
+        // The raw detector mask over-covers: it also marks text that ended up
+        // with no translated region. Inpaint only the mask inside the regions
+        // that are actual translation targets, so untranslated Japanese stays.
+        let scoped_mask =
+            scope_mask_to_regions(&mask, &translatable_boxes(&regions), MASK_SCOPE_PAD);
         let translate_stage =
             self.translate_stage(&book_id, &page, &mut regions, opts, cancel, events);
-        let clean_stage = self.clean_stage(&image, &mask, &image_sha, opts.skip_inpaint, cancel);
+        let clean_stage =
+            self.clean_stage(&image, &scoped_mask, &image_sha, opts.skip_inpaint, cancel);
         let ((translate_ms, cache_hit), (clean, inpaint_ms)) =
             overlap_stages(translate_stage, clean_stage).await?;
         timings.translate_ms = translate_ms;
@@ -909,9 +1026,13 @@ impl PageEngine {
             tracing::warn!(path = %clean_path.display(), "clean bg cache unreadable or wrong size; re-inpainting");
         }
 
-        // An empty mask makes the white fill a no-op, so one path covers both.
+        // Nothing to erase: keep the page byte-identical and skip both LaMa
+        // and the white-fill fallback (no work, so nothing is cached).
         let mask_empty = !mask.as_raw().iter().any(|&v| v > 0);
-        if mask_empty || skip_inpaint {
+        if mask_empty {
+            return Ok(image.clone());
+        }
+        if skip_inpaint {
             let bg = white_fill_async(image, mask).await?;
             return persist_clean_png(&clean_dir, &clean_path, bg).await;
         }
@@ -2162,6 +2283,457 @@ mod tests {
                 assert!(!name.starts_with('.'), "temp file leaked: {name}");
             }
         }
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    // ---- mask/region consistency helpers ----
+
+    fn filled_mask(w: u32, h: u32, rects: &[(u32, u32, u32, u32)]) -> image::GrayImage {
+        let mut m = image::GrayImage::new(w, h);
+        for &(x1, y1, x2, y2) in rects {
+            for y in y1..y2 {
+                for x in x1..x2 {
+                    m.put_pixel(x, y, image::Luma([255]));
+                }
+            }
+        }
+        m
+    }
+
+    fn count_nonzero(m: &image::GrayImage) -> usize {
+        m.as_raw().iter().filter(|&&v| v > 0).count()
+    }
+
+    /// Cache path `clean_background` uses for `image_sha` + `mask`.
+    fn clean_cache_path(
+        cfg: &AppConfig,
+        image_sha: &str,
+        mask: &image::GrayImage,
+    ) -> std::path::PathBuf {
+        let key = clean_bg_cache_key(image_sha, &sha256_hex(mask.as_raw()));
+        cfg.cache_dir()
+            .join("clean")
+            .join(format!("{}.png", key.replace(':', "_")))
+    }
+
+    #[test]
+    fn mask_filter_removes_region_without_mask_pixels() {
+        // The p1 false positive: a bbox that sits on an empty part of the
+        // mask must not reach OCR/translation/render.
+        let mask = filled_mask(40, 40, &[(2, 2, 20, 20)]);
+        let covered = CachedRegion {
+            bbox: BBox::new(2.0, 2.0, 20.0, 20.0),
+            class: RegionClass::Speech,
+            confidence: None,
+        };
+        let uncovered = CachedRegion {
+            bbox: BBox::new(25.0, 25.0, 38.0, 38.0),
+            class: RegionClass::Speech,
+            confidence: None,
+        };
+        let kept = filter_regions_by_mask(&mask, vec![covered.clone(), uncovered]);
+        assert_eq!(kept, vec![covered]);
+    }
+
+    #[test]
+    fn mask_filter_keeps_region_with_one_mask_pixel() {
+        let mut mask = image::GrayImage::new(10, 10);
+        mask.put_pixel(5, 5, image::Luma([1]));
+        let region = CachedRegion {
+            bbox: BBox::new(4.0, 4.0, 6.0, 6.0),
+            class: RegionClass::Speech,
+            confidence: None,
+        };
+        let kept = filter_regions_by_mask(&mask, vec![region.clone()]);
+        assert_eq!(kept, vec![region], "a single non-zero mask pixel keeps it");
+        assert_eq!(
+            mask_pixels_in_bbox(&mask, &BBox::new(4.0, 4.0, 6.0, 6.0)),
+            1
+        );
+    }
+
+    #[test]
+    fn mask_pixels_in_bbox_handles_empty_and_out_of_bounds_boxes() {
+        let mask = filled_mask(10, 10, &[(0, 0, 4, 4)]);
+        assert_eq!(
+            mask_pixels_in_bbox(&mask, &BBox::new(0.0, 0.0, 0.0, 0.0)),
+            0
+        );
+        assert_eq!(
+            mask_pixels_in_bbox(&mask, &BBox::new(20.0, 20.0, 30.0, 30.0)),
+            0
+        );
+        assert_eq!(
+            mask_pixels_in_bbox(&mask, &BBox::new(-5.0, -5.0, 2.0, 2.0)),
+            4
+        );
+        // The box is clamped to the mask bounds (9,9 is the last pixel).
+        assert_eq!(
+            mask_pixels_in_bbox(&mask, &BBox::new(0.0, 0.0, 100.0, 100.0)),
+            16
+        );
+    }
+
+    #[test]
+    fn scope_mask_keeps_only_pixels_inside_padded_region_boxes() {
+        let mask = filled_mask(30, 20, &[(0, 0, 10, 10), (20, 10, 28, 18)]);
+        let scoped = scope_mask_to_regions(&mask, &[BBox::new(2.0, 2.0, 10.0, 10.0)], 2.0);
+        assert_eq!(count_nonzero(&scoped), 10 * 10, "first cluster stays");
+        assert_eq!(scoped.get_pixel(5, 5).0[0], 255);
+        assert_eq!(scoped.get_pixel(0, 0).0[0], 255, "pad is included");
+        assert_eq!(
+            scoped.get_pixel(1, 1).0[0],
+            255,
+            "pad pixel from the mask kept"
+        );
+        assert_eq!(scoped.get_pixel(12, 12).0[0], 0, "outside the padded box");
+        assert_eq!(scoped.get_pixel(20, 12).0[0], 0, "other cluster is dropped");
+        assert_eq!(scoped.dimensions(), mask.dimensions());
+    }
+
+    #[test]
+    fn scope_mask_preserves_mask_values_inside_boxes() {
+        let mut mask = image::GrayImage::new(10, 10);
+        mask.put_pixel(5, 5, image::Luma([7]));
+        mask.put_pixel(1, 1, image::Luma([200]));
+        let scoped = scope_mask_to_regions(&mask, &[BBox::new(4.0, 4.0, 6.0, 6.0)], 0.0);
+        assert_eq!(
+            scoped.get_pixel(5, 5).0[0],
+            7,
+            "values are preserved, not binarized"
+        );
+        assert_eq!(scoped.get_pixel(1, 1).0[0], 0);
+    }
+
+    #[test]
+    fn scope_mask_pad_is_clamped_to_page_bounds() {
+        let mask = filled_mask(20, 20, &[(0, 0, 20, 20)]);
+        let scoped = scope_mask_to_regions(&mask, &[BBox::new(0.0, 0.0, 5.0, 5.0)], 6.0);
+        // Padded box (0,0,11,11) clamped into the page: 11x11 pixels.
+        assert_eq!(count_nonzero(&scoped), 11 * 11);
+        assert_eq!(scoped.get_pixel(10, 10).0[0], 255);
+        assert_eq!(scoped.get_pixel(11, 11).0[0], 0);
+    }
+
+    #[test]
+    fn scope_mask_without_targets_is_empty() {
+        let mask = filled_mask(10, 10, &[(0, 0, 10, 10)]);
+        let scoped = scope_mask_to_regions(&mask, &[], 6.0);
+        assert_eq!(count_nonzero(&scoped), 0);
+    }
+
+    #[test]
+    fn translatable_boxes_exclude_regions_without_japanese_text() {
+        let mut none = core_region("p0", 0, "");
+        none.jp = None;
+        let mut blank = core_region("p0", 1, "");
+        blank.jp = Some("   ".to_string());
+        let mut japanese = core_region("p0", 2, "こんにちは");
+        japanese.bbox = BBox::new(5.0, 5.0, 15.0, 15.0);
+        assert_eq!(translatable_boxes(&[none, blank]), Vec::<BBox>::new());
+        assert_eq!(translatable_boxes(&[japanese.clone()]), vec![japanese.bbox]);
+    }
+
+    #[test]
+    fn scope_mask_keeps_author_text_outside_the_numbered_region() {
+        // p33-like: the raw detector mask covers the whole author note but
+        // the only translated region is the page number '33'.
+        let mask = filled_mask(100, 200, &[(0, 0, 100, 200)]);
+        let number_region = BBox::new(10.0, 10.0, 30.0, 20.0);
+        let scoped = scope_mask_to_regions(&mask, &[number_region], 6.0);
+        assert_eq!(scoped.get_pixel(12, 12).0[0], 255, "'33' is kept");
+        assert_eq!(
+            scoped.get_pixel(80, 150).0[0],
+            0,
+            "author text far from the region must survive"
+        );
+        assert_eq!(count_nonzero(&scoped), 32 * 22, "only the padded region");
+    }
+
+    #[test]
+    fn clean_cache_key_changes_with_the_scoped_mask() {
+        let mask = filled_mask(30, 30, &[(2, 2, 8, 8), (20, 20, 28, 28)]);
+        let a = scope_mask_to_regions(&mask, &[BBox::new(2.0, 2.0, 8.0, 8.0)], 0.0);
+        let b = scope_mask_to_regions(&mask, &[BBox::new(20.0, 20.0, 28.0, 28.0)], 0.0);
+        let hash = |m: &image::GrayImage| sha256_hex(m.as_raw());
+        assert_ne!(hash(&a), hash(&b));
+        assert_ne!(hash(&mask), hash(&a), "raw mask key must not collide");
+        assert_ne!(
+            clean_bg_cache_key("img", &hash(&a)),
+            clean_bg_cache_key("img", &hash(&b))
+        );
+        assert_eq!(
+            clean_bg_cache_key("img", &hash(&a)),
+            clean_bg_cache_key("img", &hash(&a)),
+            "deterministic"
+        );
+    }
+
+    #[tokio::test]
+    async fn clean_background_empty_mask_keeps_original_and_writes_no_cache() {
+        let (engine, _store, cfg) = deferred_engine("emptymask");
+        let img = image::RgbImage::from_fn(8, 8, |x, y| image::Rgb([x as u8, y as u8, 7]));
+        let mask = image::GrayImage::new(8, 8);
+        let out = engine
+            .clean_background(&img, &mask, "emptysha", false)
+            .await
+            .unwrap();
+        assert_eq!(
+            out.as_raw(),
+            img.as_raw(),
+            "nothing to erase: the page must stay byte-identical"
+        );
+        assert!(
+            !clean_cache_path(&cfg, "emptysha", &mask).is_file(),
+            "no inpaint work means no clean cache entry"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[tokio::test]
+    async fn clean_background_nonempty_mask_white_fills_and_caches() {
+        let (engine, _store, cfg) = deferred_engine("nonemptymask");
+        let img = image::RgbImage::from_pixel(8, 8, image::Rgb([10, 20, 30]));
+        let mut mask = image::GrayImage::new(8, 8);
+        mask.put_pixel(1, 2, image::Luma([255]));
+        let out = engine
+            .clean_background(&img, &mask, "nonemptysha", true)
+            .await
+            .unwrap();
+        assert_eq!(out.get_pixel(1, 2).0, [255, 255, 255]);
+        assert_eq!(out.get_pixel(0, 0).0, [10, 20, 30]);
+        assert!(clean_cache_path(&cfg, "nonemptysha", &mask).is_file());
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[tokio::test]
+    async fn process_page_drops_detected_region_without_mask_coverage() {
+        // Wiring check: the detector cache still holds both regions, but the
+        // region whose bbox has zero mask pixels must never be upserted.
+        let (engine, store, cfg) = deferred_engine("maskfilter");
+        let book = store.create_book("Mask Filter", None).unwrap();
+        let rel = format!("books/{}/pages/000.png", book.id);
+        let abs = cfg.resolve_data_path(&rel);
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        let img = image::RgbImage::from_pixel(40, 40, image::Rgb([200, 30, 30]));
+        let mut buf = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(&abs, &buf).unwrap();
+        let sha = sha256_hex(&buf);
+        let page = store.insert_page_parts(&book.id, 0, &rel, 40, 40).unwrap();
+
+        let mask = filled_mask(40, 40, &[(2, 2, 20, 20)]);
+        let masks_dir = cfg.cache_dir().join("masks");
+        std::fs::create_dir_all(&masks_dir).unwrap();
+        mask.save_with_format(
+            masks_dir.join(format!("{sha}.png")),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        let covered = BBox::new(2.0, 2.0, 20.0, 20.0);
+        let uncovered = BBox::new(25.0, 25.0, 38.0, 38.0);
+        let detect = serialize_detect_cache(
+            &[
+                CachedRegion {
+                    bbox: covered,
+                    class: RegionClass::Speech,
+                    confidence: None,
+                },
+                CachedRegion {
+                    bbox: uncovered,
+                    class: RegionClass::Speech,
+                    confidence: None,
+                },
+            ],
+            "maskhash",
+            &format!("cache/masks/{sha}.png"),
+        );
+        store.cache_put(&detect_cache_key(&sha), &detect).unwrap();
+        store
+            .cache_put(
+                &ocr_cache_key(&sha, &covered.pad(4.0, 40.0, 40.0)),
+                "こんにちは",
+            )
+            .unwrap();
+
+        // Translation is uncached and the LLM port is closed, so the page
+        // fails after regions/OCR were written.
+        let err = engine
+            .process_page(&page.id, &PageOptions::default(), &CancellationToken::new())
+            .await;
+        assert!(
+            err.is_err(),
+            "expected the unreachable LLM to fail: {err:?}"
+        );
+
+        let regions = store.list_regions(&page.id).unwrap();
+        assert_eq!(
+            regions.len(),
+            1,
+            "zero-coverage region must be dropped before upsert"
+        );
+        assert_eq!(regions[0].bbox, covered);
+        assert_eq!(regions[0].jp.as_deref(), Some("こんにちは"));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[tokio::test]
+    async fn process_page_scopes_clean_mask_to_translated_regions() {
+        // Wiring check: with skip_inpaint the clean background is cached; its
+        // key must come from the region-scoped mask, not the raw detector mask.
+        let (engine, store, cfg) = deferred_engine("maskscope");
+        let book = store.create_book("Mask Scope", None).unwrap();
+        let rel = format!("books/{}/pages/000.png", book.id);
+        let abs = cfg.resolve_data_path(&rel);
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        let img = image::RgbImage::from_pixel(40, 40, image::Rgb([200, 30, 30]));
+        let mut buf = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(&abs, &buf).unwrap();
+        let sha = sha256_hex(&buf);
+        let page = store.insert_page_parts(&book.id, 0, &rel, 40, 40).unwrap();
+
+        // Mask under the region plus a far cluster that belongs to no region.
+        let mask = filled_mask(40, 40, &[(2, 2, 20, 20), (30, 30, 38, 38)]);
+        let masks_dir = cfg.cache_dir().join("masks");
+        std::fs::create_dir_all(&masks_dir).unwrap();
+        mask.save_with_format(
+            masks_dir.join(format!("{sha}.png")),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        let bbox = BBox::new(2.0, 2.0, 20.0, 20.0);
+        let detect = serialize_detect_cache(
+            &[CachedRegion {
+                bbox,
+                class: RegionClass::Speech,
+                confidence: None,
+            }],
+            "maskhash",
+            &format!("cache/masks/{sha}.png"),
+        );
+        store.cache_put(&detect_cache_key(&sha), &detect).unwrap();
+        store
+            .cache_put(
+                &ocr_cache_key(&sha, &bbox.pad(4.0, 40.0, 40.0)),
+                "こんにちは",
+            )
+            .unwrap();
+        let input = llm::PageInput {
+            regions: vec![llm::RegionInput {
+                id: 0,
+                jp: "こんにちは".to_string(),
+                class: "speech".to_string(),
+            }],
+            glossary: vec![],
+            previous: vec![],
+        };
+        let key = llm::cache_key(&cfg.ollama_model, &input);
+        store
+            .cache_put(
+                &key,
+                &serialize_translations(&[(0, "안녕하세요".to_string())]),
+            )
+            .unwrap();
+
+        let opts = PageOptions {
+            skip_inpaint: true,
+            ..Default::default()
+        };
+        // Rendering still needs the (git-ignored) font asset, so the page
+        // ends failed after the clean stage has been written.
+        let err = engine
+            .process_page(&page.id, &opts, &CancellationToken::new())
+            .await;
+        assert!(
+            err.is_err(),
+            "expected the missing font to fail render: {err:?}"
+        );
+
+        let scoped = scope_mask_to_regions(&mask, &[bbox], MASK_SCOPE_PAD);
+        let scoped_path = clean_cache_path(&cfg, &sha, &scoped);
+        let raw_path = clean_cache_path(&cfg, &sha, &mask);
+        assert_ne!(scoped_path, raw_path, "scope must change the clean key");
+        assert!(
+            scoped_path.is_file(),
+            "clean cache must be keyed by the scoped mask"
+        );
+        assert!(
+            !raw_path.is_file(),
+            "the raw detector mask must not drive the clean cache"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[tokio::test]
+    async fn process_page_splits_tall_detected_strip_at_mask_gap() {
+        // Wiring check: the detector cache holds one tall strip with two mask
+        // bands. OCR must run on the two split boxes, so the page gets two
+        // regions with the OCR text cached for each split bbox.
+        let (engine, store, cfg) = deferred_engine("tallsplit");
+        let book = store.create_book("Tall Split", None).unwrap();
+        let rel = format!("books/{}/pages/000.png", book.id);
+        let abs = cfg.resolve_data_path(&rel);
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        let img = image::RgbImage::from_pixel(100, 400, image::Rgb([200, 30, 30]));
+        let mut buf = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(&abs, &buf).unwrap();
+        let sha = sha256_hex(&buf);
+        let page = store
+            .insert_page_parts(&book.id, 0, &rel, 100, 400)
+            .unwrap();
+
+        // Two stacked bubbles with a 100px empty run between them.
+        let mask = filled_mask(100, 400, &[(10, 50, 60, 150), (10, 250, 60, 350)]);
+        let masks_dir = cfg.cache_dir().join("masks");
+        std::fs::create_dir_all(&masks_dir).unwrap();
+        mask.save_with_format(
+            masks_dir.join(format!("{sha}.png")),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        let strip = BBox::new(10.0, 20.0, 60.0, 380.0);
+        let detect = serialize_detect_cache(
+            &[CachedRegion {
+                bbox: strip,
+                class: RegionClass::Speech,
+                confidence: None,
+            }],
+            "maskhash",
+            &format!("cache/masks/{sha}.png"),
+        );
+        store.cache_put(&detect_cache_key(&sha), &detect).unwrap();
+
+        let top = BBox::new(10.0, 50.0, 60.0, 150.0);
+        let bottom = BBox::new(10.0, 250.0, 60.0, 350.0);
+        store
+            .cache_put(&ocr_cache_key(&sha, &top.pad(4.0, 100.0, 400.0)), "いち")
+            .unwrap();
+        store
+            .cache_put(&ocr_cache_key(&sha, &bottom.pad(4.0, 100.0, 400.0)), "に")
+            .unwrap();
+
+        // Translation is uncached and the LLM port is closed, so the page
+        // fails after regions/OCR were written.
+        let err = engine
+            .process_page(&page.id, &PageOptions::default(), &CancellationToken::new())
+            .await;
+        assert!(err.is_err(), "expected the unreachable LLM to fail: {err:?}");
+
+        let regions = store.list_regions(&page.id).unwrap();
+        assert_eq!(regions.len(), 2, "tall strip must become two regions: {regions:?}");
+        assert_eq!(regions[0].bbox, top);
+        assert_eq!(regions[0].jp.as_deref(), Some("いち"));
+        assert_eq!(regions[1].bbox, bottom);
+        assert_eq!(regions[1].jp.as_deref(), Some("に"));
+        assert!(
+            regions.iter().all(|r| r.confidence.is_none()),
+            "cached confidence option must be preserved"
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

@@ -348,6 +348,96 @@ fn sort_manga_order(mut regions: Vec<TextRegion>) -> Vec<TextRegion> {
     out
 }
 
+/// A box counts as a tall strip when it is much taller than wide and tall
+/// enough that OCR would squash several stacked blocks into one crop.
+const TALL_STRIP_ASPECT: f32 = 2.0;
+const TALL_STRIP_MIN_HEIGHT: f32 = 200.0;
+/// Shortest empty row run that separates stacked blocks.
+const SPLIT_MIN_GAP: f32 = 24.0;
+/// Width-relative share of the shortest separating empty run.
+const SPLIT_GAP_WIDTH_RATIO: f32 = 0.12;
+/// Pieces shorter than this are dropped as noise.
+const SPLIT_MIN_PIECE_HEIGHT: f32 = 16.0;
+
+fn is_tall_strip(b: &BBox) -> bool {
+    b.height() > b.width() * TALL_STRIP_ASPECT && b.height() >= TALL_STRIP_MIN_HEIGHT
+}
+
+/// Occupied row bands `[y1, y2)` of `mask` inside the x/y window, merging bands
+/// whose separating empty run is shorter than `min_gap`.
+fn occupied_row_bands(
+    mask: &GrayImage,
+    x1: u32,
+    x2: u32,
+    y1: u32,
+    y2: u32,
+    min_gap: f32,
+) -> Vec<(u32, u32)> {
+    let mut bands: Vec<(u32, u32)> = Vec::new();
+    for y in y1..y2 {
+        if !(x1..x2).any(|x| mask.get_pixel(x, y)[0] > 0) {
+            continue;
+        }
+        match bands.last_mut() {
+            // Contiguous with the current band, or a gap too short to split.
+            Some((_, end)) if y <= *end || ((y - *end) as f32) < min_gap => *end = y + 1,
+            _ => bands.push((y, y + 1)),
+        }
+    }
+    bands
+}
+
+/// Split tall vertical strips at empty mask row gaps.
+///
+/// A tall strip (much taller than wide) can hold several stacked bubbles that
+/// OCR would otherwise read as one squashed crop. Rows of the mask inside the
+/// box are projected onto y; long empty runs separate the stacked blocks.
+///
+/// - Only boxes with `height > width * 2` and `height >= 200` are considered.
+/// - Empty row runs shorter than `max(24, width * 0.12)` are not split points.
+/// - Each piece keeps the (page-clamped) original x range, is tight to its mask
+///   rows, and pieces shorter than 16px are dropped.
+/// - A tall box with no mask rows at all is dropped; other boxes pass through.
+/// - The result is sorted in manga reading order.
+pub fn split_tall_regions(regions: Vec<TextRegion>, mask: &GrayImage) -> Vec<TextRegion> {
+    let (mask_w, mask_h) = mask.dimensions();
+    let mut out: Vec<TextRegion> = Vec::with_capacity(regions.len());
+    for r in regions {
+        if !is_tall_strip(&r.bbox) || mask_w == 0 || mask_h == 0 {
+            out.push(r);
+            continue;
+        }
+        let x1 = r.bbox.x1.max(0.0).floor().min(mask_w as f32) as u32;
+        let x2 = r.bbox.x2.max(0.0).ceil().min(mask_w as f32) as u32;
+        let y1 = r.bbox.y1.max(0.0).floor().min(mask_h as f32) as u32;
+        let y2 = r.bbox.y2.max(0.0).ceil().min(mask_h as f32) as u32;
+        let bands = if x1 < x2 && y1 < y2 {
+            let min_gap = (r.bbox.width() * SPLIT_GAP_WIDTH_RATIO).max(SPLIT_MIN_GAP);
+            occupied_row_bands(mask, x1, x2, y1, y2, min_gap)
+        } else {
+            Vec::new()
+        };
+        if bands.is_empty() {
+            // No mask evidence inside a tall box: drop it (zero-coverage region).
+            continue;
+        }
+        if bands.len() == 1 {
+            out.push(r);
+            continue;
+        }
+        for (band_y1, band_y2) in bands {
+            if (band_y2 - band_y1) as f32 >= SPLIT_MIN_PIECE_HEIGHT {
+                out.push(TextRegion {
+                    bbox: BBox::new(x1 as f32, band_y1 as f32, x2 as f32, band_y2 as f32),
+                    class: r.class,
+                    confidence: r.confidence,
+                });
+            }
+        }
+    }
+    sort_manga_order(out)
+}
+
 /// Merge same-bubble lines, drop tiny noise, and sort in Japanese manga reading order.
 ///
 /// - Noise filter: boxes whose min side is < 12px are removed.
@@ -627,5 +717,168 @@ mod tests {
         let m = GrayImage::new(10, 10);
         let d = dilate_mask(&m, 3);
         assert!(d.pixels().all(|p| p[0] == 0));
+    }
+
+    // --- tall strip splitting (p3 OCR pollution: stacked bubbles in one strip) ---
+
+    fn text_region(
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        class: RegionClass,
+        confidence: f32,
+    ) -> TextRegion {
+        TextRegion {
+            bbox: BBox::new(x1, y1, x2, y2),
+            class,
+            confidence,
+        }
+    }
+
+    /// Filled mask rectangles `(x1, y1, x2, y2)` (end exclusive).
+    fn band_mask(w: u32, h: u32, bands: &[(u32, u32, u32, u32)]) -> GrayImage {
+        let mut m = GrayImage::new(w, h);
+        for &(x1, y1, x2, y2) in bands {
+            for y in y1..y2.min(h) {
+                for x in x1..x2.min(w) {
+                    m.put_pixel(x, y, Luma([255]));
+                }
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn split_tall_regions_splits_strip_at_mask_gap() {
+        // 180x1400 strip holding two stacked bubbles with a 400px empty run.
+        let mask = band_mask(200, 1600, &[(10, 100, 190, 500), (10, 900, 190, 1400)]);
+        let strip = text_region(10.0, 80.0, 190.0, 1480.0, RegionClass::Speech, 0.9);
+        let out = split_tall_regions(vec![strip], &mask);
+        assert_eq!(out.len(), 2, "two mask bands must split the strip: {out:?}");
+        assert_eq!(out[0].bbox, BBox::new(10.0, 100.0, 190.0, 500.0));
+        assert_eq!(out[1].bbox, BBox::new(10.0, 900.0, 190.0, 1400.0));
+    }
+
+    #[test]
+    fn split_tall_regions_three_bands_give_three_regions() {
+        let mask = band_mask(
+            200,
+            1600,
+            &[(10, 100, 190, 300), (10, 500, 190, 700), (10, 900, 190, 1100)],
+        );
+        let strip = text_region(10.0, 80.0, 190.0, 1150.0, RegionClass::Speech, 0.8);
+        let out = split_tall_regions(vec![strip], &mask);
+        assert_eq!(out.len(), 3, "three mask bands must give three regions: {out:?}");
+        let ys: Vec<(f32, f32)> = out.iter().map(|r| (r.bbox.y1, r.bbox.y2)).collect();
+        assert_eq!(ys, vec![(100.0, 300.0), (500.0, 700.0), (900.0, 1100.0)]);
+    }
+
+    #[test]
+    fn split_tall_regions_short_gap_does_not_split() {
+        // 20px gap is below max(24, width*0.12) = 24 for a 180px wide strip.
+        let mask = band_mask(200, 1000, &[(10, 100, 190, 500), (10, 520, 190, 900)]);
+        let strip = text_region(10.0, 80.0, 190.0, 950.0, RegionClass::Speech, 0.9);
+        let out = split_tall_regions(vec![strip.clone()], &mask);
+        assert_eq!(out, vec![strip], "short gaps keep the strip intact");
+    }
+
+    #[test]
+    fn split_tall_regions_single_band_keeps_strip() {
+        let mask = band_mask(200, 1600, &[(10, 100, 190, 1400)]);
+        let strip = text_region(10.0, 80.0, 190.0, 1480.0, RegionClass::Speech, 0.9);
+        let out = split_tall_regions(vec![strip.clone()], &mask);
+        assert_eq!(out, vec![strip], "no empty run means no split");
+    }
+
+    #[test]
+    fn split_tall_regions_ignores_wide_or_short_regions() {
+        let mask = band_mask(
+            500,
+            400,
+            &[(10, 100, 490, 150), (10, 250, 490, 300)],
+        );
+        // Wide box (height <= width * 2) with a clear mask gap.
+        let wide = text_region(10.0, 50.0, 490.0, 350.0, RegionClass::Speech, 0.9);
+        // Tall ratio but below the 200px minimum height.
+        let short = text_region(10.0, 50.0, 60.0, 190.0, RegionClass::Speech, 0.9);
+        let out = split_tall_regions(vec![wide.clone(), short.clone()], &mask);
+        assert_eq!(out.len(), 2, "neither box qualifies as a tall strip: {out:?}");
+        assert!(out.contains(&wide));
+        assert!(out.contains(&short));
+    }
+
+    #[test]
+    fn split_tall_regions_empty_input_is_empty() {
+        let mask = band_mask(100, 400, &[(10, 50, 60, 150)]);
+        assert!(split_tall_regions(vec![], &mask).is_empty());
+    }
+
+    #[test]
+    fn split_tall_regions_empty_mask_drops_tall_and_keeps_short() {
+        let mask = GrayImage::new(200, 1600);
+        let tall = text_region(10.0, 80.0, 190.0, 1480.0, RegionClass::Speech, 0.9);
+        let short = text_region(10.0, 10.0, 100.0, 80.0, RegionClass::Speech, 0.5);
+        let out = split_tall_regions(vec![tall, short.clone()], &mask);
+        assert_eq!(out, vec![short], "a tall box with no mask rows is dropped");
+    }
+
+    #[test]
+    fn split_tall_regions_clamps_pieces_to_page_bounds() {
+        // Box extends past the page on every side; pieces stay inside the mask.
+        let mask = band_mask(100, 400, &[(0, 50, 100, 150), (0, 250, 100, 350)]);
+        let strip = text_region(-20.0, 40.0, 120.0, 380.0, RegionClass::Speech, 0.9);
+        let out = split_tall_regions(vec![strip], &mask);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(out[0].bbox, BBox::new(0.0, 50.0, 100.0, 150.0));
+        assert_eq!(out[1].bbox, BBox::new(0.0, 250.0, 100.0, 350.0));
+    }
+
+    #[test]
+    fn split_tall_regions_drops_too_small_pieces() {
+        // Second band is only 10px tall: below the 16px minimum piece height.
+        let mask = band_mask(200, 800, &[(10, 100, 190, 400), (10, 430, 190, 440)]);
+        let strip = text_region(10.0, 80.0, 190.0, 500.0, RegionClass::Speech, 0.9);
+        let out = split_tall_regions(vec![strip], &mask);
+        assert_eq!(out.len(), 1, "tiny pieces are dropped: {out:?}");
+        assert_eq!(out[0].bbox, BBox::new(10.0, 100.0, 190.0, 400.0));
+    }
+
+    #[test]
+    fn split_tall_regions_preserves_class_and_confidence() {
+        let mask = band_mask(200, 1600, &[(10, 100, 190, 500), (10, 900, 190, 1400)]);
+        let strip = text_region(10.0, 80.0, 190.0, 1480.0, RegionClass::Narration, 0.42);
+        let out = split_tall_regions(vec![strip], &mask);
+        assert_eq!(out.len(), 2);
+        for r in &out {
+            assert_eq!(r.class, RegionClass::Narration);
+            assert!((r.confidence - 0.42).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn split_tall_regions_keeps_manga_reading_order() {
+        // Two strips side by side, each split in two: top row right-to-left
+        // first, then the bottom row right-to-left.
+        let mask = band_mask(
+            400,
+            1600,
+            &[
+                (50, 100, 130, 400),
+                (50, 900, 130, 1300),
+                (300, 100, 380, 400),
+                (300, 900, 380, 1300),
+            ],
+        );
+        let left = text_region(50.0, 80.0, 130.0, 1400.0, RegionClass::Speech, 0.9);
+        let right = text_region(300.0, 80.0, 380.0, 1400.0, RegionClass::Speech, 0.9);
+        let out = split_tall_regions(vec![left, right], &mask);
+        assert_eq!(out.len(), 4, "{out:?}");
+        let order: Vec<(f32, f32)> = out.iter().map(|r| (r.bbox.x1, r.bbox.y1)).collect();
+        assert_eq!(
+            order,
+            vec![(300.0, 100.0), (50.0, 100.0), (300.0, 900.0), (50.0, 900.0)],
+            "top-to-bottom, right-to-left"
+        );
     }
 }
