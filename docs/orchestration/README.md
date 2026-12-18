@@ -88,6 +88,7 @@
   - [`scripts/orca_metrics.py`](../../scripts/orca_metrics.py): Orca inbox JSON 타임라인/응답 지연/붙여넣기용 지표 행 출력(stdlib only).
   - `AGENTS.md` 9장에 등급·지표·섀도·공용 정책 규칙 추가, `specs/00-spec-template.md`에 `Change tier` + 지표 기록 항목 추가, `docs/README.md` 인덱스 등록.
   - 검토 결론: 지표·등급·공용 정책 파일은 이 규모에서 비용 대비 효과가 큼(단, 지표 기록은 1행으로 제한). 섀도 모드는 eval 세트가 실제 결함 사례로 채워져 있을 때만 이득 — 현재 E1~E7로 시작 가능하나 전면 자동 승인은 아직 이르다. 반복 지시는 이미 AGENTS/TDD_DISPATCH/템플릿/worker-mode 훅으로 이동됨.
+- 2026-12-18: **qwen3.5-abliterated:9b 재스크리닝(small-tsu 수정 후)**: p25~30 **6/6 성공**(p26/p29 소형つ 실패 해소, p26 `둘 다... 함께... 있잖아... ♡`), p11 **1건 실패(ChineseMix 대량 — rescue 12회 중 3개 실패)**. 번역 의미 오류(p28 歯止め→치통, p29 ごめん→고마) 관찰. 명시 성인 대사 2건은 거부 없으나 イクッ→출출해 등 왜곡. 외부 부하(load avg 6~8, 타 워크스페이스 VM+Python) 지속으로 속도 측정 불가. **차기 후보: `huihui_ai/qwen3-abliterated:8b-Q4_K_M`(5.0GB)** — 로컬 `qwen3:8b`가 7/7 통과·성인 대사 거부 없음이었으므로 동일 베이스 abliterated로 최적 기대. pull 시작.
 - 2026-12-18: **70 Builder-LLM-SmallTsu 완료·검증**: `ctx_7c9433094391` (Codex gpt-6-luna medium). `normalize_ko_text`에서 소형 가나(`っ/ッ/ぁぃぅぇぉゃゅょゎ/ァィゥェォャュョヮヵヶ`) 제거+연속 공백 정리, 일반/반각 가나 거부 유지. Red 1 → Green **llm lib 93 + mock 33 = 126 passed/1 ignored**. 커밋 `30d563e`(Human-Approved). small-tsu 반영 qwen3.5-9b 재스크리닝 진행(외부 부하 load avg 7.7로 속도 비교 불가 지속).
 - 2026-12-18: **후보 모델 2종 스크리닝(p25~30 6p + p11, NumberFix 반영 후)**:
   - `huihui_ai/qwen3.5-abliterated:9b`: 6p 중 **p26·p29 실패(2/6)**, p11 성공, 나머지 성인 페이지 번역·빈/한자/가나/라틴4+ 0이나 p27 "は♡→그거야", p29 "모사" 등 의미 품질 약점. 실패 원인은 전부 **잔존 소형 つ `っ`/`ッ`(JapaneseRemains)** 로 rescue 소진.
