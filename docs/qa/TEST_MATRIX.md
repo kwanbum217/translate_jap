@@ -58,7 +58,9 @@ TDD 원칙(`docs/guides/TDD.md`)에 따라 **CONTRACT/PLAN 요구사항별 테�
 | P2-2 테스트 env RAII 복원(기존값/미설정 복원, panic 시에도 오염 방지) | `tests::env_var_set_guard_restores_previous_value_on_drop`, `tests::env_var_set_guard_restores_unset_variable_on_drop`, `tests::build_session_rejects_invalid_ep_selection` | ✅ |
 | P3-1 풀 크기 파싱 순수 함수(미설정/유효값/공백/0·음수·비숫자 → 기본 4) + 무의미 테스트 제거 | `ocr::tests::pool_size_from_value_unset_defaults_to_default`, `pool_size_from_value_accepts_positive_integer`, `pool_size_from_value_trims_surrounding_whitespace`, `pool_size_from_value_rejects_invalid_values_with_default` | ✅ |
 | 실제 모델 CoreML repro 동작 불변(수정 후) | `./target/release/examples/coreml_repro` → `detect ok: 2 regions`, `ocr first region: "それは"` (빌더 보고) | 🔵 통과 |
-| 품질/속도 벤치마크(10페이지 품질, 36페이지 속도) | Reviewer-Quality `35-reviewer-quality-bench` (`ctx_c2349ed278eb`) 실행 중 | ⬜ |
+| 품질 벤치마크(10페이지 OCR CER·번역 루브릭·자동 위반) | Reviewer-Quality `35` → `docs/reviews/quality-bench.md`, `docs/qa/quality-bench-data.md`: CER 0.000(19 정상표본), 적합성 3.9/5·유창성 3.85/5, 자동 위반 0, p8 LLM 검증 실패 | ✅ |
+| 속도 벤치마크(36페이지 `--force`, P50/P95·피크 메모리) | Reviewer-Quality `35`: 26성공/10실패(LLM 검증 실패), P50 56.3s·P95 115.3s, 피크 RSS 1.94GiB, 인페인팅 ~70% | ✅ |
+| 무료 번역엔진 vs LLM vs 하이브리드 비교 스파이크 | Reviewer-EngineSpike `36-reviewer-translation-engine-spike` 실행 중 | ⬜ |
 
 ## 4. render (`translate-jap-render`) — Builder-Render ✅
 

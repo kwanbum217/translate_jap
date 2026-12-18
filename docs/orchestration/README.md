@@ -102,4 +102,8 @@
   - 코디네이터 검증: `cargo test -p translate-jap-ml` **50 passed / 0 failed / 0 ignored**, `cargo test --workspace` **182 passed / 0 failed / 1 ignored**. 비테스트 `unwrap()/expect()` 잔존 0(`unwrap_or`만 존재), `unsafe` 없음. `docs/reviews/ml-coreml-fix-review.md` P2 2건·P3 1건 모두 해소.
   - 재발 방지로 `scripts/hooks/orca-worker-mode.ts` 규칙/차단 사유에 필수 문구 예시를 보강하고 루트 `/` 전체 검색 및 장시간 명령을 금지, `install_hooks.sh`로 동기화.
   - `METRICS.md` 행 기록(first-pass N — 훅 오차단, 코드 rework 0, 테스트 +6).
-- 2026-12-18: **Reviewer-Quality 시작** (`ctx_c2349ed278eb`, nemotron-3.5-super-vl:free, `specs/35-reviewer-quality-bench.md`): 10페이지 OCR/번역/시각 품질 정량 + 36페이지 속도(P50/P95)·메모리 측정. 결과 후 `specs/36-reviewer-translation-engine-spike.md`(무료 번역엔진 vs LLM 단독 vs 하이브리드 비교, 탐색)를 이어서 실행 예정.
+- 2026-12-18: **Reviewer-Quality 완료** (`ctx_c2349ed278eb`, nemotron-3.5-super-vl:free, `specs/35-reviewer-quality-bench.md`, `docs/reviews/quality-bench.md`, `docs/qa/quality-bench-data.md`):
+  - 10페이지 품질(`--force`): OCR 정상 검출 19개 CER **0.000**(편집거리 0/192자) — 단 detector가 긴 세로 말뭉치 2건을 병합하고 표지 일러스트를 가짜검출(중복 1.5%). 번역 평균 적합성 **3.9/5**, 유창성 **3.85/5**(표본 20), 자동 검증 위반 0건. 페이지 8은 LLM 검증 실패로 번역 누락.
+  - 36페이지 속도(`--force`): **성공 26 / 실패 10**(모두 `translation validation failed after 2 attempt(s)`, JapaneseRemains/ChineseMix/InvalidJson), P50 **56,263 ms**, P95 **115,305 ms**, 총 23.73분, 피크 RSS 1.94GiB/footprint 3.29GiB. **인페인팅이 약 70% 병목**.
+  - 한계: 시각적 렌더 검열(잘림/겹침/인페인팅 흔적) 미수행, 서버 SSE 스모크 미실행, 단일 평가자.
+- ▶️ `36-reviewer-translation-engine-spike` 시작: `worker_start.py`로 시작 — Reviewer-EngineSpike(무료 번역엔진 TranslateGemma 4B/12B·Qwen3 8B 단독 vs LLM 단독 vs 하이브리드 비교, 탐색 등급).

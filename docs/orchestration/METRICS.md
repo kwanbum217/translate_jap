@@ -53,6 +53,7 @@
 | Builder-ML CoreML 수정 (`ctx_3672911712b3`) | recursive/flint-v1.1:free | 12:00 | 13:54 (보완 13:58) | 114m | 14:00 | N (TDD 매트릭스/Red 증거 보완 1회) | 1 | 0 (리뷰 대기) | +13 (총 44) | 실모델 Red 재현→CPU EP/PreferCPU로 해결, CLI 1p Green; 종료 후 없는 로그 대기 루프 ~10m 소실 |
 | Reviewer-CodeML CoreML 리뷰/E2E (`ctx_29f662abdc80`) | nemotron-3.5-super-vl:free | 탐색 | 13:59 | 14:07 | 8m | 14:16 | Y | 0 | 0 | 0 | 스냅샷 HEAD `eb438b4` 일치, P0/P1 0·P2 2·P3 1, CLI 1~3p 3 done/0 failed·CoreML 오류 0건, `--force` LLM 734ms, 서버 health ok |
 | Builder-ML P2/P3 정리 (`ctx_dc8d1ff895f2`) | recursive/flint-v1.1:free | 핵심 | 14:16 | 14:49(수동 status 파일) | 33m(훅 오차단 후 중단) | 15:05 | N(worker_done 본문 증거 훅 차단→모델 행동 이탈) | 0(코드 수정) | 0 | +6 (44→50) | P2 2건·P3 1건 해결, 50 passed/0 failed, 워크스페이스 182 passed/1 ignored; 훅 오차단 원인을 훅 완화+규칙 보강으로 수정 |
+| Reviewer-Quality 품질/속도 벤치 (`ctx_c2349ed278eb`) | nemotron-3.5-super-vl:free | 탐색 | 15:05 | 16:15 | 70m | 16:20 | Y | 0 | 0 | 0 | 10p OCR CER 0.000(19 정상표본), 번역 적합성 3.9·유창성 3.85, 36p 26성공/10실패(LLM 검증 실패), P50 56.3s·P95 115.3s, 피크 RSS 1.94GiB; 시각 검열 미수행·p8 실패 |
 | Reviewer-ML (`ctx_f559c3330091`) | nemotron-3-ultra-550b-a55b:free | 11:40 | 11:44(note) | 4m | `worker_done` | **리포트 부정확** (이미 수정된 Mutex/풀/타일 LaMa를 P0로 지적) | 정적 리뷰가 현재 워크스페이스와 불일치 → 재작성/폐기 필요 |
 
 ### 4.1 병목 판정 (데이터 기반)
@@ -82,7 +83,8 @@
 - ✅ `33-reviewer-ml-coreml-fix` 완료 행 기록: Lead 8m, first-pass Y, 스냅샷 일치, 코드/E2E 리뷰 통과(주의 P2/P3는 `34-builder-ml-review-cleanup`으로 선수정).
 - ✅ `34-builder-ml-review-cleanup` 처리: 워커가 P2/P3 수정과 전체 보고서를 작성했으나, 완료 보고 본문(3문장 요약)에 "테스트 매트릭스" 문구가 없어 pi 정책 훅이 `worker_done`을 차단 → 모델이 훅 소스를 찾으려 루트 `/` 전체 grep(52분 정체) 후 코디네이터가 터미널 인터럽트로 중단. 작업 내용과 보고서는 `/tmp/orca_reports/builder_ml_p2_p3_report.md`에 보존되어 있었고, 코디네이터가 `cargo test -p translate-jap-ml` 50 passed / 0 failed / 0 ignored 및 `cargo test --workspace` 182 passed / 1 ignored / 0 failed로 직접 검증·수락.
   - 재발 방지: `scripts/hooks/orca-worker-mode.ts`의 빌더/리뷰어 규칙과 차단 사유에 필수 증거 문구 예시를 명시하고, 루트 `/` 전체 검색(grep/rg/find ... /)을 차단. `install_hooks.sh`로 `~/.pi/agent/extensions/` 동기화 완료.
-- ▶️ `35-reviewer-quality-bench` 시작: `worker_start.py` 래퍼로 정책 검증 후 시작 — Reviewer-Quality `ctx_c2349ed278eb`(nemotron-3.5-super-vl:free), 10페이지 OCR/번역/시각 품질 + 36페이지 속도 측정.
+- ✅ `35-reviewer-quality-bench` 완료: Lead 70m, first-pass Y, 코드 변경 0. 결과: OCR 정상 표본 19개 CER 0.000(단 detector 병합 2건·표지 가짜검출 1건), 번역 평균 적합성 3.9/5·유창성 3.85/5·자동 위반 0, 36페이지 26성공/10실패(모두 LLM 검증 실패 — JapaneseRemains/ChineseMix/InvalidJson), P50 56.3s·P95 115.3s·총 23.73m(인페인팅 ~70% 병목), 피크 RSS 1.94GiB·footprint 3.29GiB. 산출물 `docs/reviews/quality-bench.md`, `docs/qa/quality-bench-data.md`.
+- ▶️ `36-reviewer-translation-engine-spike` 시작 예정(35 결과를 기준선 A로 재사용).
 - ⚠️ ML 워커는 자동 강제 패치 이전에 시작된 세션이라 완료 보고에 테스트 매트릭스/Red 증거가 누락 → 코디네이터가 `TDD_DISPATCH.md` 표준 블록을 재첨부해 보완 보고를 받은 뒤 수락. 신규 워커는 pi 훅이 같은 누락을 전송 단계에서 차단한다.
 
 ## 5. 표 템플릿 (복사용)
