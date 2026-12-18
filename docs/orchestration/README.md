@@ -2,7 +2,7 @@
 
 코디네이터: 이 세션(OpenCode, `deepseek-v4.1-flash-free`). 모든 워커는 Orca `orchestration worker-start` 로 실행하며
 `--environment local --worktree current --agent opencode --model <free model>` 를 사용한다.
-작업 명세는 [`specs/`](specs/), 시작 영수증은 [`receipts/`](receipts/) 에 보관한다.
+작업 명세는 [`specs/`](specs/) (신규 명세는 [`specs/00-spec-template.md`](specs/00-spec-template.md) 복사 — TDD 필수 블록 포함), 시작 영수증은 [`receipts/`](receipts/) 에 보관한다.
 
 ## 워커 로스터 (초기 계획)
 
@@ -19,6 +19,7 @@
 - 코디네이터: Phase 0 셋업(Rust/trunk/모델/폰트/문서/`crates/core`/계약), 통합 수정, 커밋·GitHub 푸시, 최종 보고.
 - 모든 빌더는 같은 워크스페이스를 공유하되 **자기 크레이트만 수정**한다(소유권은 `docs/architecture/CONTRACT.md` 0장).
 - **개발 방식: TDD 필수** — [`../guides/TDD.md`](../guides/TDD.md). 각 빌더는 실패 테스트 먼저 → 구현 → 통과 확인, 완료 보고에 테스트 매트릭스 + Red→Green 증거를 포함한다. 리뷰어는 TDD 체크리스트로 검증한다.
+- **코디네이터 TDD 지시·검수 프로토콜(필수)**: 모든 작업 지시(명세 작성 및 `orca orchestration send` 후속 지시·세션 재개·모델 교체 포함)에 표준 TDD 지침 블록을 첨부하고, Red→Green 증거가 없는 `worker_done` 은 수락하지 않는다. 복사용 블록·체크리스트는 [`TDD_DISPATCH.md`](TDD_DISPATCH.md), 운영 규칙은 [`../guides/TDD.md`](../guides/TDD.md) 8장, [`../../AGENTS.md`](../../AGENTS.md) 9장에 명시했다.
 - 진행 중인 빌더들에게도 TDD 규칙을 `orca orchestration send` 로 전달했다(2026-12-17).
 
 ## 진행 로그
@@ -45,3 +46,34 @@
 - 2026-12-17: **Builder-UI 완료 보고 수신** (Muse Ember, `ctx_f8068022e46d`): `crates/ui` Leptos CSR 전체 뷰(서재/뷰어·편집/진행 패널 SSE/용어집), Apple 디자인 토큰 `style.css`, `trunk build --release` 성공(`target/site` index 1090B, css 19371B, js 41944B, wasm 3072707B), 호스트 `cargo test` 30 passed. 정적 디자인 점검(그라디언트 없음, weight 500 없음, box-shadow 2곳 모두 이미지 클래스) 통과. 서버 연동 E2E는 서버 완료 후 Reviewer-E2E 가 확인.
 - 2026-12-17: `AGENTS.md` 작성(에이전트 공통 지침: 필독 문서, 소유권, TDD, 빌드/테스트, 도메인 규칙, Ollama, 디자인, Orca, git, 완료 체크리스트).
 - 2026-12-17: **Builder-Server 완료 보고 수신** (Muse Ember, `ctx_4dffd97f877b`): `crates/server` 전체 구현(store/ingest/pipeline/jobs/api/main, deferred engine `load_deferred` 사용), 보고 기준 `cargo test -p translate-jap-server` 46 passed(38 lib + 2 bin + 6 API integration), CLI `models` ready / `health` ok(Ollama 0.40.23) / serve 스모크 / 빈 페이지 translate 스모크 성공. 코디네이터 검증: 현재 Builder-LLM 후속 정리(`ctx_179300480e1e`)가 `crates/llm` 편집 중이라 일시적으로 llm 컴파일 에러(`crate::types` unresolved) → LLM 후속 완료 후 서버/워크스페이스 재검증 예정. Builder-ML(`ctx_d51c3e9ab7fc`)은 아직 진행 중.
+- 2026-12-17 (세션 재개): 토큰/세션 중단 시점 이후 워크스페이스 재검증 — `cargo test --workspace` 전체 통과(LLM 39+11, ML 31, Render 14, Server 41+2+6, UI 30 등), `cargo test -p translate-jap-ml` 31 passed, `cargo test -p translate-jap-server` 49+6 passed. 이전 세션의 리뷰 수정/후속 지시(08~27) 및 완료 보고(LLM `ctx_bc1670cfc76a`, Render, ML `ctx_d51c3e9ab7fc`, Server `ctx_d4ca38f279ab`, UI `ctx_f8068022e46d`)가 워크스페이스에 반영되어 있음을 확인.
+- 2026-12-18: **중단 작업 재개 — pi CLI 무료 모델 워커 4명 병렬 시작** (사용자 지시: 딥시크 무료 모델 워커 금지, 작업 난이도에 맞는 모델 선택):
+  - 1차 시도(opencode provider 4명: `opencode/muse-ember-1.1-free`, `opencode/flint-v1.1-free`, `opencode/nemotron-3.5-super-vl-free`, `opencode/tidepool-alpha-free`)는 모두 OpenCode 무료 사용량 한도 429(`FreeUsageLimitError`)로 즉시 중단됨 → `worker-stop`으로 정리(dispatch `ctx_813cc8b4306c`, `ctx_d0e2f5b7662e`, `ctx_4ed8fd1625d9`, `ctx_29a875acc796`; receipt `*-{28,29,30,31}*.json`은 기록용).
+  - 2차(재시도) — 가용성 확인된 OpenRouter/OpenCode-Go 무료 모델로 4명 재시작:
+    - Builder-UI 후속 `28-builder-ui-polish.md` — `openrouter/recursive/flint-v1.1:free` (pi), dispatch `ctx_ba8d027a2625`, receipt `receipts/28-builder-ui-polish-r2.json` (P3 44px 터치 타깃, progressbar ARIA, API 계약 테스트)
+    - Builder-Server 후속 `29-builder-server-test-hardening.md` — 1차 `opencode-go/iceman-contributor-free` (dispatch `ctx_0b4c3e6600c9`)는 사용자 지시("오픈코드 프로바이더 대신 OpenRouter/Coarena 선호")로 `worker-stop` 후, `openrouter/~recursive/flint-latest:free` (pi), dispatch `ctx_f8c9a8339609`, receipt `receipts/29-builder-server-test-hardening-r3.json` 로 재시작 (Coarena는 현재 503 maintenance_mode라 OpenRouter 사용; SSE CompressionLayer 확인, 서버 리뷰 테스트 갭 보강)
+    - Reviewer-E2E-Backend `30-reviewer-e2e-pipeline.md` — `openrouter/nvidia/nemotron-3.5-super-vl:free` (pi, VL), dispatch `ctx_b26b9bd80c9f`, receipt `receipts/30-reviewer-e2e-pipeline-r2.json` (ML probe/CLI/샘플 번역/API 실제 검증, 문서만 작성)
+    - Reviewer-ML `31-reviewer-ml.md` — `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free` (pi), dispatch `ctx_f559c3330091`, receipt `receipts/31-reviewer-ml-r2.json` (ML 크레이트 계약/TDD 정적 리뷰)
+  - 결과 수신 후 코디네이터가 검증→문서(TEST_MATRIX/README/handoff)→커밋·푸시 예정.
+- 2026-12-18 (사용자 지시: 코디네이터도 TDD를 기억하고 항상 TDD 방식으로 지시하도록 명세화):
+  - [`TDD_DISPATCH.md`](TDD_DISPATCH.md) 신규 작성 — 코디네이터 불변 규칙, 빌더용/리뷰어용 표준 TDD 블록(복사용), `orca orchestration send` 예시, `worker_done` 검수 체크리스트, 기록 위치.
+  - [`../guides/TDD.md`](../guides/TDD.md) 8장 "코디네이터 TDD 운영 규칙(필수)" 추가, [`AGENTS.md`](../../AGENTS.md) 9장에 TDD 지시·검수 필수 조항 추가, [`../README.md`](../README.md) 문서 인덱스 등록.
+  - 진행 중인 Builder-UI(`ctx_ba8d027a2625`)·Builder-Server(`ctx_f8c9a8339609`)에게 TDD 필수 지침(테스트 먼저, 실제 Red 출력 캡처, 테스트 매트릭스 + Red→Green 증거 보고)을 `orca orchestration send` 로 전달 완료(msg_195ff6fd53e9, msg_6bff7af34913).
+- 2026-12-18 (E2E 백엔드 QA 보고 수신 + 후속 Builder-ML 시작):
+  - `Reviewer-E2E-Backend`(`ctx_b26b9bd80c9f`, nemotron-3.5-super-vl:free)가 `docs/reviews/e2e-pipeline-qa.md` 작성. 워크스페이스 테스트 전체 통과(실패 0), CLI `models`/`health` OK, ML probe/렌더 샘플/서버 API 스모크(health·books·glossary·translate·export, SSE `page.translated`, `それは`→`그것은`) 성공. 워크스페이스 미커밋 변경 때문에 harness pre-check 로 outcome failed 보고(작업 산출물은 정상).
+  - **치명 발견**: CLI `translate` 1~3페이지 실행 시 텍스트 페이지 1·3이 detector 단계 CoreML EP 오류(error code -1)로 실패, 텍스트 없는 2페이지는 성공. 서버 작업도 페이지 0 성공 후 idx 1에서 정지·메모리 급증(771MB+) 후 취소. 추정 원인: ort-sys macOS prebuilt 에 포함된 CoreML EP 가 세 모델 동시 적재 시 실패(probe는 detector 단독 실행이라 성공). 중간 이슈: 페이지 1 중복 검출(narration/speech 거의 동일 좌표).
+  - **Builder-ML 후속 시작**: `docs/orchestration/specs/32-builder-ml-coreml-fix.md` (TDD 필수 블록 포함), `openrouter/recursive/flint-v1.1:free`, dispatch `ctx_3672911712b3`, receipt `receipts/32-builder-ml-coreml-fix.json`. mission: 세션 실행 제공자 CPU 명시 등으로 CoreML 오류 해결, 실제 모델 Red 재현→수정→CLI 단일 페이지 Green 검증.
+  - 모델 가용성 조사(사용자 제안 muse-ember-1.1-free): `opencode/muse-ember-1.1-free`는 429 `FreeUsageLimitError`, `opencode-go/muse-ember-1.1-free`는 410 `ModelDeprecated`(→ `muse-ember-1.1` 안내), OpenRouter에는 `:free` 변형 없음 → 현재는 OpenRouter free 모델로 폴백.
+- 2026-12-18: **Builder-UI 후속 완료·코디네이터 검증** (`ctx_ba8d027a2625`, flint-v1.1:free): `crates/ui`에 44px 최소 터치 히트 영역(`region_hit_box`, `.region-hit`), 서재/진행 패널 progressbar ARIA(`role`, `aria-valuemin/max/now/label`), API endpoint descriptor 기반 계약 테스트 추가. 보고: Red는 `/tmp/red_ui`에서 신규 API 부재로 컴파일 실패(E0425), Green은 UI `cargo test` 60 passed/0 failed, `trunk build --release` success. 코디네이터 독립 검증: `cd crates/ui && cargo test` 60 passed, `trunk build --release` success, 디자인 금지 규칙(그라디언트/weight 500 없음, box-shadow는 이미지 클래스 2곳만) 확인. worker-mode preflight 이슈로 status 보고 후 코디네이터가 `worker-stop` + `task-update --status completed` 처리.
+- 2026-12-18 (사용자 후속 지시 반영):
+  - **opencode-go 허용**: `opencode-go` 는 `opencode` 와 별도 토큰/한도를 사용함을 사용자가 확인. `pi auth check --provider opencode-go` ready, `opencode-go/iceman-contributor-free` 응답 확인 → 후속/교체 워커에 사용 가능(딥시크 무료 모델 제외 규칙 유지, Coarena는 여전히 503 maintenance_mode).
+  - **어제(12-17) opencode 워크트리 잔류 세션 점검·회수**: 완료된 LLM/Server 리뷰 수정 세션 2개가 재부팅 후 opencode TUI 터미널로 살아 있던 것을 확인(대상: `worker-task_1ee78fa4ab91` / `term_f2c43741-db5d-425e-b9d0-dab3d18940c4`, `worker-task_aa939a065377` / `term_21e919df-a2c0-4415-bbcd-0efca6343f81`). 두 세션 모두 최종 보고까지 완료된 상태이고 산출물(LLM/Server 리뷰 수정)은 이미 워크스페이스에 반영·검증되어 미회수 작업은 없음을 확인. `orca terminal close --terminal <handle> --tab` 으로 두 터미널을 정리하고 opencode 프로세스 2개(PID 1945, 2224)가 종료됨을 확인(현재 남은 opencode 프로세스는 코디네이터 세션 1개뿐).
+- 2026-12-18: **Builder-Server 후속 완료·코디네이터 검증** (`ctx_f8c9a8339609`, `~recursive/flint-latest:free`): `crates/server/tests/api_integration.rs`에 SSE 비압축(CompressionLayer predicate), 2MiB+ multipart PNG, rerender/retranslate HTTP 경계, export CBZ/Markdown/HTML/다운로드, page image kind, live job cancel SSE 등 6개 통합 테스트 + `jobs.rs` 단위 테스트 1개 추가. 보고는 terminal tail에만 남고 상태 메시지가 전달되지 않아 코디네이터가 `worker-read`로 확인. 코디네이터 독립 검증: `cargo test -p translate-jap-server` 59 passed / 0 failed, `cargo test --workspace` 175 passed / 1 ignored(core 7, llm 39+11, ml 43, render 2+14, server 45+2+12). `worker-stop` + `task-update --status completed`.
+  - 참고: 같은 시점에 `cargo test -p translate-jap-ml`도 43 passed(신규 `execution.rs` EP 선택 테스트 포함) — 서버 보고의 "ml 유닛 테스트 컴파일 오류"는 ML 워커 편집 중 일시 상태였음.
+- 2026-12-18: **개발환경 최적화 정책 도입(사용자 지시 검토·반영)**:
+  - [`METRICS.md`](METRICS.md): 단계별 대기 시간(t0~t5) + 품질 지표(first-pass/rework/escaped defect/테스트 증감) 쌍 기록, 2026-12-18 기준선 및 병목 판정(모델이 아니라 보고/검증 게이트: dirty tree preflight가 완료 워커 60% 차단, Server 보고 메시지 누락 ≈40m 지연).
+  - [`APPROVAL_TIERS.md`](APPROVAL_TIERS.md): 탐색/일상/핵심 등급별 필수 산출물·승인(핵심은 사람 승인 + 코드/E2E 리뷰).
+  - [`REVIEW_SHADOW.md`](REVIEW_SHADOW.md): 새 리뷰 규칙 섀도 모드 절차 + 실제 버그 eval 세트(E1~E7), 섀도 대상 S1~S3.
+  - [`scripts/orca_metrics.py`](../../scripts/orca_metrics.py): Orca inbox JSON 타임라인/응답 지연/붙여넣기용 지표 행 출력(stdlib only).
+  - `AGENTS.md` 9장에 등급·지표·섀도·공용 정책 규칙 추가, `specs/00-spec-template.md`에 `Change tier` + 지표 기록 항목 추가, `docs/README.md` 인덱스 등록.
+  - 검토 결론: 지표·등급·공용 정책 파일은 이 규모에서 비용 대비 효과가 큼(단, 지표 기록은 1행으로 제한). 섀도 모드는 eval 세트가 실제 결함 사례로 채워져 있을 때만 이득 — 현재 E1~E7로 시작 가능하나 전면 자동 승인은 아직 이르다. 반복 지시는 이미 AGENTS/TDD_DISPATCH/템플릿/worker-mode 훅으로 이동됨.

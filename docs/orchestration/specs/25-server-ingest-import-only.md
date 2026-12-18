@@ -1,0 +1,1 @@
+`cargo check -p translate-jap-server --all-targets`에서 이제 오류는 `crates/server/src/pipeline.rs:1392`의 `ingest::ingest_path` unresolved 하나뿐입니다. tests 모듈에 `use crate::ingest;`를 추가하거나 호출을 `crate::ingest::ingest_path(...)`로 바꿔 주세요. `crates/server/src/api.rs`의 `use std::io::Write` unused 경고도 함께 제거해 주세요. 수정 후 `cargo test -p translate-jap-server`와 `cargo test --workspace`를 실행해 주세요.

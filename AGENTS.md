@@ -25,6 +25,7 @@
 | 6 | [`docs/design/DESIGN_SYSTEM.md`](docs/design/DESIGN_SYSTEM.md) | UI/HTML 내보내기 디자인 룰 (Apple Inspired, 토큰/체크리스트) |
 | 7 | [`docs/qa/TEST_MATRIX.md`](docs/qa/TEST_MATRIX.md) | 요구사항 ↔ 테스트 추적표 |
 | 8 | [`docs/orchestration/README.md`](docs/orchestration/README.md) | Orca 오케스트레이션 로스터/명세/영수증/진행 로그 |
+| 9 | [`docs/orchestration/TDD_DISPATCH.md`](docs/orchestration/TDD_DISPATCH.md) | **코디네이터 TDD 지시·검수 프로토콜** (표준 TDD 블록, 지시 명령, `worker_done` 검수 체크리스트, 명세 템플릿 [`specs/00-spec-template.md`](docs/orchestration/specs/00-spec-template.md)) |
 | 참고 | `docs/README.md`, `docs/reviews/`, `docs/qa/` | 문서 인덱스, 리뷰 리포트, QA 증거 |
 
 ## 3. 저장소 구조
@@ -107,11 +108,19 @@ cd crates/ui && trunk build --release                          # UI → target/s
 
 ## 9. Orca 오케스트레이션 규칙 (코디네이터 전용)
 
+- **TDD 지시·검수 필수**: 코디네이터는 모든 작업 지시(새 명세 `docs/orchestration/specs/*.md`, `orca orchestration send` 후속 수정·세션 재개·모델 교체 메시지 포함)에 TDD 방식을 명시해야 한다. 복사용 표준 블록·지시 명령·완료 검수 체크리스트는 [`docs/orchestration/TDD_DISPATCH.md`](docs/orchestration/TDD_DISPATCH.md) 를 따르고, [`docs/guides/TDD.md`](docs/guides/TDD.md) 8장을 함께 확인한다.
+  - 빌더 지시에는 `TDD_DISPATCH.md` 2장의 **표준 TDD 지침 블록**(실패 테스트 먼저 → Red 실제 실행/출력 캡처 → 최소 구현 Green → 리팩터 → 테스트 매트릭스 + Red→Green 증거 보고)을 본문에 반드시 첨부한다. 리뷰어 지시에는 3장의 TDD 검증 블록을 첨부한다.
+  - `worker_done` 완료 보고는 (a) 테스트 매트릭스, (b) 실제 실행 명령, (c) Red였던 테스트 이름/실패 메시지, (d) 최종 통과 수/실패 0/무시 수가 모두 있어야 수락한다. 하나라도 없으면 표준 TDD 블록을 다시 첨부해 보완을 지시하고 재검수한다.
+  - 빌더 완료 후 코디네이터가 실제 워크스페이스에서 `cargo test -p <pkg>`(UI는 `trunk build --release`)를 직접 실행·기록한다. 테스트 후행·무의미한 테스트·외부 상태 의존 테스트가 확인되면 반려한다.
 - 워커 시작: `orca orchestration worker-start --environment local --spec-file <spec> --worktree current --agent opencode --model opencode/<free> --task-title "..." --json > docs/orchestration/receipts/<name>.json`. 명세는 `docs/orchestration/specs/*.md`.
 - **모델 제한(사용자 지시)**: `opencode/deepseek-v4.1-flash-free` 등 **딥시크 무료 모델 사용 금지**. 딥시크가 아닌 무료 모델 사용(예: `opencode/muse-ember-1.1-free`, `opencode/mimo-v2.6-flash-free`, `opencode/tidepool-alpha-free`, `opencode/nemotron-3.5-super-vl-free`, `opencode/flint-v1.1-free` 등).
 - 병렬 실행: 독립 워커는 한 셸에서 백그라운드로 동시에 시작하고 각각 영수증 파일 분리. 시작 직후엔 턴을 종료하고 Orca wake(오케스트레이션 메시지)를 기다린다 — 폴링/대기 스크립트 금지.
 - 후속 지시/질문: `orca orchestration send --environment local --to dispatch:<id> --subject ... --body-file <file> --json`. worker_done 수신 후 코디네이터가 검증(테스트 실행/산출물 확인)하고, 리뷰어(`06-reviewer-code.md`, `07-reviewer-e2e.md`)에게 리뷰를 맡긴다.
 - 빌더 완료 시 코디네이터가: (1) 실제 워크스페이스에서 `cargo test -p <pkg>` 확인 (2) `docs/qa/TEST_MATRIX.md`/`docs/orchestration/README.md` 갱신 (3) 관련 파일만 커밋·`git push origin main` (4) `docs/reviews/` 에 리뷰 리포트 보존.
+- **변경 등급·승인 차등화**: 모든 명세는 [`docs/orchestration/APPROVAL_TIERS.md`](docs/orchestration/APPROVAL_TIERS.md) 의 **탐색/일상/핵심** 중 하나를 `Change tier`에 적는다. 탐색은 머지하지 않고, 일상은 TDD 증거+코디네이터 검증+리뷰어 판정으로 처리하며, **핵심**(core API/DB/LLM 검증/ML 추론/계약·경로·비밀)은 사람 승인 전 커밋 금지 + 코드·E2E 리뷰 필수.
+- **속도·품질 쌍 지표**: 워커 완료 시 [`docs/orchestration/METRICS.md`](docs/orchestration/METRICS.md) 에 단계별 대기 시간(t0 dispatch, t3 보고, t4 검증, t5 머지)과 품질 지표(first-pass, rework, escaped defect, 테스트 증감)를 같은 행에 기록한다. `python3 scripts/orca_metrics.py` 로 inbox 타임라인을 계산한다. 한쪽만 좋아진 변경은 채택하지 않는다. 병목이 모델이 아니라 보고·검증 게이트면 게이트를 먼저 고친다.
+- **섀도 모드**: 새 리뷰 규칙·자동 승인 정책은 바로 차단하지 말고 [`docs/orchestration/REVIEW_SHADOW.md`](docs/orchestration/REVIEW_SHADOW.md) 의 eval 세트로 섀도 실행해 사람/코디네이터 판정과의 일치도를 확인한 뒤 켠다(P0는 FN 0, P1 이하는 precision ≥ 0.8).
+- **반복 지시는 공용 정책 파일에만**: 같은 지시를 개인 프롬프트/메시지에 반복하지 말고 `AGENTS.md`, `docs/orchestration/*.md`, `specs/00-spec-template.md`, 훅(`~/.pi/agent/extensions/orca-worker-mode.ts`)에 기록해 세션이 바뀌어도 같은 표준이 적용되게 한다.
 
 ## 10. Git / 커밋 규칙 (코디네이터)
 

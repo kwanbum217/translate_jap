@@ -1,0 +1,76 @@
+# Orca 운영 지표 — 단계별 대기 시간 + 품질 쌍 기록
+
+> 목적: 병목이 **모델**인지 **게이트(보고·검증·리뷰)** 인지 데이터로 판단하고, 속도 개선이 품질을 해치지 않았는지 항상 쌍으로 확인한다.
+> 원칙: **속도 지표와 품질 지표는 항상 같은 표에 쌍으로 기록**한다. 한쪽만 좋아진 변경(예: 리뷰 생략으로 lead time만 단축, 재작업률 상승)은 채택하지 않는다.
+> 도구: [`scripts/orca_metrics.py`](../../scripts/orca_metrics.py) — Orca inbox JSON에서 워커별 메시지 타임라인/응답 지연을 계산해 아래 표에 붙여넣을 수 있는 Markdown을 출력한다.
+
+## 1. 단계 정의 (타임스탬프)
+
+| 기호 | 시점 | 측정 방법 |
+|---|---|---|
+| `t0` | 워커 dispatch | `receipts/<spec>.json` 파일 mtime(시작 직후 기록) |
+| `t1` | 첫 소스 편집 | `find crates -type f -mmin` 또는 git diff mtime (선택) |
+| `t2` | 빌더 테스트 Green | 빌더 보고의 최종 `cargo test` 시각(보고 본문 기재 권장) |
+| `t3` | 빌더 보고 도착 | `worker_done`/`status` 메시지 `created_at` (Orca inbox) |
+| `t4` | 코디네이터 검증 완료 | 코디네이터가 독립 `cargo test` 실행 후 task를 completed로 바꾼 시각 |
+| `t5` | 커밋/머지 | `git log` 커밋 시각 |
+
+파생 지표:
+- **Lead time** = `t5 - t0` (전체 소요)
+- **Build time** = `t2 - t1` (모델 작업 시간)
+- **Report lag** = `t3 - t2` (빌더가 완료 후 보고까지 지연)
+- **Verification wait** = `t4 - t3` (코디네이터 검증 대기 — **게이트 병목 후보**)
+- **Merge lag** = `t5 - t4` (문서/커밋 게이트)
+
+## 2. 품질 지표 (속도와 쌍으로 기록)
+
+| 지표 | 정의 | 목표(가이드) |
+|---|---|---|
+| **First-pass acceptance** | 추가 후속 지시 없이 코디네이터 검증을 1회에 통과한 비율 | ≥ 80% |
+| **Rework rate** | 완료 후 후속 명세/메시지로 재작업이 필요했던 작업 수 / 전체 작업 수 | ≤ 20% |
+| **Revert/hotfix rate** | 머지 후 7일 내 revert 또는 별도 수정 커밋이 필요한 비율 | 0%에 가깝게 |
+| **Escaped defect** | 빌더 완료·리뷰 후 E2E/사용자 검증에서 발견된 결함 수(심각도별) | P0 = 0 |
+| **Reviewer precision** | 리뷰어가 지적한 P0/P1 중 실제 코드 상태와 일치한 비율(표본 검증) | ≥ 80% |
+| **TDD evidence completeness** | 보고에 (테스트 매트릭스 + 실제 명령 + Red 실패 이름/메시지 + 최종 통과 수/실패 0)이 모두 있는 작업 비율 | 100% |
+| **Test delta** | 동작 변경당 추가된 테스트 수 / 제거·약화된 기존 테스트 수 | 제거·약화 0 |
+
+## 3. 기록 방법 (완료 시마다)
+
+1. 워커 완료 보고를 받으면 아래 표에 행을 추가한다(빈칸은 `-`, 추정치는 `~` 표기).
+2. `python3 scripts/orca_metrics.py --inbox /tmp/inbox_full.json` (또는 `orca orchestration inbox --run <id> --limit 200 --full --json > /tmp/inbox_full.json`)으로 메시지 타임라인을 확인해 `t3`/보고 누락 여부를 채운다.
+3. 한 주기에 한 번, 4장 "병목 판정"을 갱신하고 게이트 개선안을 1개만 채택한다.
+4. 지표 개선안은 **속도·품질 두 수치를 함께** 제시하고, 한쪽만 좋아지면 채택하지 않는다.
+
+## 4. 기준선 (2026-12-18, run_d2e17d72abe2)
+
+시간대 KST. `t0`은 영수증 파일 mtime, `t3`은 Orca inbox `created_at` 기준.
+
+| 작업 | 모델 | t0 | t3 보고 | Lead (t3-t0) | 보고 형태 | 검증 결과 | 품질 메모 |
+|---|---|---|---|---|---|---|---|
+| Reviewer-E2E-Backend (`ctx_b26b9bd80c9f`) | nemotron-3.5-super-vl:free | 11:40 | 11:59 | 20m | `worker_done` (outcome failed) | 리포트/QA 산출물 정상, 치명 결함 1건(CoreML) 발견 | 보고 preflight가 dirty tree로 차단 → failed로 기록됨 |
+| Builder-UI 후속 (`ctx_ba8d027a2625`) | recursive/flint-v1.1:free | 11:40 | 12:51 | 71m | `status` (우회) | `cargo test` 60 passed, `trunk build` OK → 완료 | Red 컴파일 실패 증거 포함, 1회 통과 |
+| Builder-Server 후속 (`ctx_f8c9a8339609`) | ~recursive/flint-latest:free | 11:41 | ~12:55(터미널만) | ~74m | **메시지 미전송** (terminal tail에만 보고) | `cargo test -p translate-jap-server` 59 passed → 완료 | 상태 메시지 누락으로 코디네이터가 터미널을 읽어야 했음(≈40m 감지 지연) |
+| Builder-ML CoreML 수정 (`ctx_3672911712b3`) | recursive/flint-v1.1:free | 12:00 | 진행 중(측정 시점 >100m) | 진행 중 | - | - | 실모델 재현/검증 포함 작업 |
+| Reviewer-ML (`ctx_f559c3330091`) | nemotron-3-ultra-550b-a55b:free | 11:40 | 11:44(note) | 4m | `worker_done` | **리포트 부정확** (이미 수정된 Mutex/풀/타일 LaMa를 P0로 지적) | 정적 리뷰가 현재 워크스페이스와 불일치 → 재작성/폐기 필요 |
+
+### 4.1 병목 판정 (데이터 기반)
+
+- **모델 작업 시간**은 UI 71m, Server 74m, E2E 20m로 대체로 정상 범위였고, ML은 실모델 검증 때문에 길다.
+- **게이트 병목 1 — 보고/완료 preflight**: 워크스페이스 공유 dirty tree 때문에 worker-mode 확장이 E2E·UI·Server 3명의 `worker_done`을 차단(전체 완료 워커의 60%). UI/Server는 status 우회로 해결했지만 Server는 상태 메시지 자체를 보내지 못해 코디네이터가 터미널을 직접 읽어야 했다.
+- **게이트 병목 2 — 리뷰/검증 대기**: ML 리뷰 리포트는 11:44에 나왔지만 부정확해 폐기·재작성이 필요했고, 코디네이터의 검증·문서 갱신이 몰려 지연됐다.
+- **결론**: 지금 최적화 대상은 모델 교체가 아니라 **① 완료 보고 채널 단일화(status/worker_done 중 하나로 강제, dirty tree preflight 제거) ② 리뷰어에게 현재 HEAD/working tree 스냅샷 확인 의무 부여 ③ 완료 즉시 코디네이터 검증을 1개씩 끝내는 큐 운영**이다.
+
+### 4.2 게이트 개선 액션(채택안)
+
+| 액션 | 속도 기대 | 품질 위험/보완 |
+|---|---|---|
+| 완료 보고는 `status` 메시지 한 경로로 통일(Orca preflight 우회, terminal tail 의존 제거) | 감지 지연 40m 제거 | 보고 양식 체크리스트(테스트 매트릭스/Red→Green/명령/통과 수)는 유지 |
+| 리뷰어 보고에 "대조한 HEAD + 파일 해시/mtime" 명시 | 재리뷰 왕복 감소 | 스냅샷 불일치 리포트는 자동 반려 |
+| 워커 완료 수신 즉시 코디네이터가 1개씩 검증(배치 금지) | verification wait 감소 | 검증 명령/결과를 README 로그에 기록 |
+| 새 리뷰 규칙은 섀도 모드로 먼저 평가 (`REVIEW_SHADOW.md`) | 잘못된 리뷰 규칙으로 인한 재작업 방지 | eval 세트 합격 전에는 차단 규칙으로 승격 금지 |
+
+## 5. 표 템플릿 (복사용)
+
+| 작업 / dispatch | 모델 | tier | t0 | t3 | Lead | 검증 종료 t4 | First-pass? | Rework 수 | Escaped defect | 테스트 증감 | 비고 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `<spec> / ctx_xxx` | `<model>` | 탐색/일상/핵심 |  |  |  |  | Y/N |  |  | +n / -0 |  |

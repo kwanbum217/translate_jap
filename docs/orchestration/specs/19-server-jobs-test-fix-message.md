@@ -1,0 +1,1 @@
+`cargo check -p translate-jap-server --all-targets`에서 `crates/server/src/jobs.rs:484`도 `store`를 `deferred_manager(store)`로 move한 뒤 `store.get_job(...)`을 호출해 E0382가 발생합니다. `deferred_manager(store.clone())`로 수정하거나 manager에서 store를 다시 가져오도록 정리해 주세요. 앞서 보낸 ingest/pipeline/api 오류와 함께 반영한 뒤, `cargo test -p translate-jap-server` 및 `cargo test --workspace`를 실행해 주세요.
