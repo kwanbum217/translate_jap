@@ -37,6 +37,36 @@ const REVIEWER_RULES = `- 너는 Orca 가 Dispatch 한 리뷰어 워커다(읽�
 - 결과를 기다리겠다며 턴을 끝내지 않는다. 검증·보고 JSON 작성·worker_done 까지 같은 흐름에서 마친다.
 - 큰 파일은 grep 으로 위치를 먼저 찾고 필요한 범위만 읽는다. 같은 범위를 다시 읽지 않는다.`;
 
+const REPO_BUILDER_RULES = `- 너는 이 저장소의 Orca 빌더 워커다. 소유 범위는 작업 명세와 AGENTS.md를 따른다.
+- TDD 필수: 실패하는 테스트를 먼저 작성하고(Red 확인) → 최소 구현(Green) → 리팩터. 완료 보고에 테스트 매트릭스, 실제 실행 명령, Red였던 테스트 이름/실패 메시지, 최종 통과 수/실패 0/무시 수를 포함한다.
+- git 상태 변경 금지(commit/add/checkout/reset/stash/push 등) — 코디네이터 전용. 읽기 전용(git status/diff/log)만 허용.
+- 정책 문서(AGENTS.md, docs/orchestration/**, .githooks/**, scripts/policy/**) 수정 금지.
+- 작업이 끝나면 반드시 orca orchestration send --type status (또는 worker_done)로 완료 보고를 보내고 턴을 끝낸다. 보고 누락 금지.`;
+
+const REPO_REVIEWER_RULES = `- 너는 이 저장소의 Orca 리뷰어 워커다(읽기 전용). 소스 코드·테스트는 수정하지 않는다.
+- 쓰기는 docs/reviews/**, docs/qa/**, data/** (해당 시)만 허용한다. git 상태 변경 금지.
+- TDD 준수 검증 필수: 테스트 매트릭스/Red→Green 증거/실행 명령/최종 통과 수를 체크리스트로 확인하고, 리포트에 대조한 HEAD와 파일 시각을 적는다.
+- 작업이 끝나면 반드시 orca orchestration send --type status (또는 worker_done)로 완료 보고를 보내고 턴을 끝낸다. 보고 누락 금지.`;
+
+function extractMessageBody(cmd: string, cwd: string): string {
+	const fileMatch = cmd.match(/--body-file\s+["']?([^\s"']+)["']?/);
+	if (fileMatch?.[1]) {
+		const p = path.resolve(cwd, fileMatch[1]);
+		return fs.existsSync(p) ? fs.readFileSync(p, "utf8") : "";
+	}
+	const quoted = cmd.match(/--body\s+(["'])([\s\S]*?)\1/);
+	if (quoted?.[2]) return quoted[2];
+	return cmd;
+}
+
+function reportEvidenceProblems(body: string): string[] {
+	const problems: string[] = [];
+	if (!/테스트\s*매트릭스|test\s*matrix/i.test(body)) problems.push("테스트 매트릭스 누락");
+	if (!/\bred\b|red\s*(→|->|to)\s*green|red\s*확인|실패/i.test(body)) problems.push("Red→Green(Red 실패 이름/메시지) 증거 누락");
+	if (!/\b\d+\s*(?:passed|개?\s*통과)|\bpassed\b|0\s*failed|실패\s*0|통과\s*\d+/i.test(body)) problems.push("최종 테스트 통과 수/실패 0 결과 누락");
+	return problems;
+}
+
 function parseList(yaml: string, key: string): string[] {
 	const lines = yaml.split("\n");
 	const start = lines.findIndex((l) => l.startsWith(`${key}:`));
@@ -99,6 +129,8 @@ function validateReportJson(cwd: string, reportPath: string | undefined): string
 export default function (pi: ExtensionAPI) {
 	let active = process.env.PI_ORCA_WORKER === "1";
 	let capsuleLoaded = false;
+	let repoMode = false;
+	let repoIsReviewer = false;
 	let isReviewer = false;
 	let allowed: string[] = [];
 	let reportPath: string | undefined;
@@ -146,10 +178,24 @@ export default function (pi: ExtensionAPI) {
 			if (taskId) loadCapsule(ctx.cwd, taskId);
 		}
 		if (!active) return undefined;
-		// Only apply capsule-based worker rules/preflights when the project actually has
-		// an Orca capsule for this task. Repos without .orca/capsules use their own AGENTS.md
-		// rules (for example, builders are forbidden from running git commands there).
-		if (!capsuleLoaded) return undefined;
+		// Repos without .orca/capsules still get repo-policy enforcement (AGENTS.md + policy docs):
+		// git-state blocking, reviewer write scope, completion report evidence, and settle nudges.
+		if (!capsuleLoaded) {
+			const hasRepoPolicy =
+				fs.existsSync(path.join(ctx.cwd, "AGENTS.md")) &&
+				fs.existsSync(path.join(ctx.cwd, "docs", "orchestration", "TDD_DISPATCH.md"));
+			if (!hasRepoPolicy) return undefined;
+			repoMode = true;
+			repoIsReviewer = /reviewer|리뷰어/i.test(prompt);
+			disableWorkerTools();
+			const rules = repoIsReviewer ? REPO_REVIEWER_RULES : REPO_BUILDER_RULES;
+			const sections = event.systemPromptOptions?.sections;
+			if (sections) {
+				sections["harness"] = rules;
+				return undefined;
+			}
+			return { systemPrompt: `${event.systemPrompt}\n\n<harness>\n${rules}\n</harness>` };
+		}
 		disableWorkerTools();
 
 		const rules = isReviewer ? REVIEWER_RULES : BUILDER_RULES;
@@ -162,9 +208,41 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
-		if (!active || !capsuleLoaded) return undefined;
+		if (!active || (!capsuleLoaded && !repoMode)) return undefined;
 		if (event.toolName === "bash") {
 			const cmd = String((event.input as Record<string, unknown>).command ?? "");
+			if (repoMode) {
+				if (/\bgit\s+(add|commit|stash|checkout|reset|rebase|merge|cherry-pick|push|branch\s+-[dD])\b/.test(cmd)) {
+					return {
+						block: true,
+						reason: "정책: 워커는 git 상태를 바꾸는 명령을 실행할 수 없습니다(코디네이터 전용). 읽기 전용 git status/diff/log만 허용됩니다.",
+					};
+				}
+				if (/orca orchestration send\b/.test(cmd)) {
+					const isWorkerDone = /worker_done/.test(cmd);
+					const isStatusSend = /--type\s+status/.test(cmd);
+					const isFinalStatus =
+						isStatusSend && /작업 완료|완료 보고|final report|work complete|done report/i.test(cmd);
+					if ((isWorkerDone || isFinalStatus) && !/--outcome\s+failed/.test(cmd)) {
+						const body = extractMessageBody(cmd, ctx.cwd);
+						const problems = body ? reportEvidenceProblems(body) : ["보고 본문을 읽을 수 없음(--body-file 사용 권장)"];
+						if (problems.length) {
+							return {
+								block: true,
+								reason: `정책: 완료 보고에 필수 증거가 없습니다(${problems.join(", ")}). 보고에 테스트 매트릭스, Red→Green 증거(실패 테스트 이름/메시지), 최종 통과 수/실패 0을 넣은 뒤 다시 보내십시오.`,
+							};
+						}
+					}
+					if (isWorkerDone || isStatusSend) pendingDoneIds.add(event.toolCallId);
+				}
+				if (
+					/orca orchestration ask\b/.test(cmd) ||
+					(/orca orchestration send\b/.test(cmd) && /--type\s+(escalation|question)/.test(cmd))
+				) {
+					pendingWaitIds.add(event.toolCallId);
+				}
+				return undefined;
+			}
 			if (isReviewer && /\bgit\s+(add|commit|stash|checkout|reset|rebase|merge|cherry-pick)\b/.test(cmd)) {
 				return {
 					block: true,
@@ -212,6 +290,27 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (rel.startsWith(".orca/") || (reportPath && rel === reportPath)) return undefined;
 
+		if (repoMode) {
+			if (repoIsReviewer) {
+				const ok = rel.startsWith("docs/reviews/") || rel.startsWith("docs/qa/") || rel.startsWith(".orca/");
+				if (!ok) {
+					return {
+						block: true,
+						reason: `리뷰어 모드: ${rel} 은 쓸 수 없습니다. docs/reviews/**, docs/qa/**, data/** 외 수정 금지.`,
+					};
+				}
+			}
+			if (
+				rel === "AGENTS.md" ||
+				rel.startsWith("docs/orchestration/") ||
+				rel.startsWith(".githooks/") ||
+				rel.startsWith("scripts/policy/")
+			) {
+				return { block: true, reason: "정책 파일(AGENTS.md/docs/orchestration/.githooks/scripts/policy)은 코디네이터만 수정합니다." };
+			}
+			return undefined;
+		}
+
 		if (isReviewer) {
 			return {
 				block: true,
@@ -244,9 +343,25 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_before_settle", async (event, ctx) => {
-		if (!active || !capsuleLoaded || nudges >= MAX_SETTLE_NUDGES || doneSent || waiting) {
+		if (!active || (!capsuleLoaded && !repoMode) || nudges >= MAX_SETTLE_NUDGES || doneSent || waiting) {
 			waiting = false;
 			return undefined;
+		}
+		if (!capsuleLoaded && repoMode) {
+			nudges++;
+			return {
+				entries: [
+					...event.entries,
+					{
+						type: "custom_message",
+						customType: "orca-worker-policy",
+						content:
+							"<harness-hint>완료 보고가 아직 전송되지 않았습니다. 작업이 끝났다면 `orca orchestration send --type status --subject \"작업 완료 보고\" --body-file <보고서>`(또는 worker_done)로 구현 요약, 테스트 매트릭스, Red→Green 증거, 변경 파일, 미해결/블로커를 보낸 뒤 턴을 끝내라. 질문/차단이라면 escalation/question을 보내라.</harness-hint>",
+						display: false,
+					},
+				],
+				continue: true,
+			};
 		}
 		const missing: string[] = [];
 		const st = await pi.exec("git", ["status", "--porcelain"], { cwd: ctx.cwd });

@@ -11,12 +11,20 @@
 ## 설치/동기화
 
 ```bash
-mkdir -p ~/.pi/agent/extensions
-cp scripts/hooks/orca-worker-mode.ts ~/.pi/agent/extensions/orca-worker-mode.ts
+bash scripts/policy/install_hooks.sh
 ```
 
+- git `core.hooksPath=.githooks` 설정(`pre-commit`: 명세 정책 + pi 훅 자동 동기화, `commit-msg`: 테스트 증거 + 핵심 경로 `Human-Approved:` 트레일러).
+- `~/.pi/agent/extensions/orca-worker-mode.ts`를 저장소 사본으로 동기화(기존 파일은 `.bak-<timestamp>`로 백업).
+- 워커 시작은 `python3 scripts/policy/worker_start.py <spec-file> ...` 래퍼 사용(명세 정책 위반 시 worker-start 거부).
 - 변경 이력은 git으로 추적한다. 로컬 확장을 수정하면 이 파일에도 반영한다.
 - 이미 실행 중인 워커 터미널에는 로드 시점의 확장이 남아 있으므로, 새 정책은 새로 시작하는 워커부터 적용된다.
+
+## 저장소 모드(캡슐 없는 저장소) 자동 강제 내용
+- 워커의 `git add/commit/checkout/reset/stash/rebase/merge/cherry-pick/push` 등 상태 변경 명령 차단(읽기 전용 `status/diff/log`만 허용).
+- 리뷰어는 `docs/reviews/`, `docs/qa/`, `.orca/` 외 쓰기 차단. 모든 워커는 `AGENTS.md`, `docs/orchestration/`, `.githooks/`, `scripts/policy/` 수정 차단.
+- 완료 보고(`worker_done` 또는 `--type status`의 완료 보고)에 테스트 매트릭스·Red→Green 증거·통과 수/실패 0이 없으면 전송 차단.
+- 워커가 보고 없이 턴을 끝내려 하면 완료 보고를 보내도록 최대 2회 넛지(Server 워커 보고 누락 재발 방지).
 
 ## 훅에 넣지 않는 것 (문서/명세로 관리)
 - TDD 지시·검수 프로토콜: `docs/orchestration/TDD_DISPATCH.md`

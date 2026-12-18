@@ -32,6 +32,7 @@
 4. 이미 머지된 핵심 영역(`crates/core`, DB 스키마)을 건드리는 후속 작업은 자동으로 핵심이다.
 5. 새 리뷰 규칙/자동 승인 정책은 등급과 무관하게 [`REVIEW_SHADOW.md`](REVIEW_SHADOW.md)의 섀도 모드 절차를 먼저 통과해야 한다.
 6. 예외(긴급 hotfix)도 사후 24시간 내 TDD 증거·리뷰·지표 행을 보완한다.
+7. **자동 강제**: `.githooks/commit-msg`가 핵심 경로(`crates/core/`, `crates/llm/`, `crates/ml/`, `crates/server/src/store.rs`, `crates/server/src/api.rs`) 변경 커밋에 `Human-Approved: <승인자/날짜>` 트레일러가 없으면 커밋을 거부한다. 테스트 없는 `crates/**` 변경은 `TDD-Exempt: <사유>` 트레일러 없이는 거부된다(`bash scripts/policy/install_hooks.sh`로 설치).
 
 ## 4. 현재 프로젝트 적용 예시
 

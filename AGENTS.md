@@ -34,7 +34,7 @@
 ### 새 세션 시작 체크리스트 (세션이 바뀌어도 유지)
 
 - opencode 세션은 시작 시 이 저장소의 `AGENTS.md`를 자동 주입받는다. pi 워커는 모든 명세(`specs/*.md`)의 `Read first`에 `AGENTS.md`가 포함되어 시작 시 읽는다. 새 세션은 이 파일 2장의 필독 문서(특히 9~12번)를 먼저 확인한다.
-- **코디네이터**: ① 명세 작성 시 `specs/00-spec-template.md`의 `Change tier`(탐색/일상/핵심)를 정하고 `TDD_DISPATCH.md` 2장 표준 TDD 블록을 첨부 ② 완료 검수 후 `METRICS.md` 표에 1행 기록 ③ 새 리뷰 규칙은 `REVIEW_SHADOW.md`/`shadow-log.md`에 먼저 섀도 기록 ④ 정책 훅이 저장소 사본과 다르면 동기화: `diff -q scripts/hooks/orca-worker-mode.ts ~/.pi/agent/extensions/orca-worker-mode.ts || cp scripts/hooks/orca-worker-mode.ts ~/.pi/agent/extensions/orca-worker-mode.ts`.
+- **코디네이터**: ① 명세 작성 시 `specs/00-spec-template.md`의 `Change tier`(탐색/일상/핵심)를 정하고 `TDD_DISPATCH.md` 2장 표준 TDD 블록을 첨부 ② 완료 검수 후 `METRICS.md` 표에 1행 기록 ③ 새 리뷰 규칙은 `REVIEW_SHADOW.md`/`shadow-log.md`에 먼저 섀도 기록 ④ 새 세션/머신에서는 먼저 `bash scripts/policy/install_hooks.sh` 실행(git hooks + pi 훅 동기화, 멱등) ⑤ 워커 시작은 `python3 scripts/policy/worker_start.py <spec-file> ...` 래퍼 사용(명세 정책 위반 시 시작 거부).
 - **빌더/리뷰어**: 자신의 명세에서 `Change tier`·TDD 블록·소유 범위·git 금지 규칙을 확인한다. 명세에 없는 규칙은 `AGENTS.md`와 정책 문서를 따른다.
 - 반복 지시는 개인 프롬프트에만 두지 않는다. 새 규칙이 생기면 이 저장소의 `AGENTS.md`/`docs/orchestration/`/`scripts/hooks/`에 반영하고 커밋한다(코디네이터).
 
@@ -131,6 +131,7 @@ cd crates/ui && trunk build --release                          # UI → target/s
 - **속도·품질 쌍 지표**: 워커 완료 시 [`docs/orchestration/METRICS.md`](docs/orchestration/METRICS.md) 에 단계별 대기 시간(t0 dispatch, t3 보고, t4 검증, t5 머지)과 품질 지표(first-pass, rework, escaped defect, 테스트 증감)를 같은 행에 기록한다. `python3 scripts/orca_metrics.py` 로 inbox 타임라인을 계산한다. 한쪽만 좋아진 변경은 채택하지 않는다. 병목이 모델이 아니라 보고·검증 게이트면 게이트를 먼저 고친다.
 - **섀도 모드**: 새 리뷰 규칙·자동 승인 정책은 바로 차단하지 말고 [`docs/orchestration/REVIEW_SHADOW.md`](docs/orchestration/REVIEW_SHADOW.md) 의 eval 세트로 섀도 실행해 사람/코디네이터 판정과의 일치도를 확인한 뒤 켠다(P0는 FN 0, P1 이하는 precision ≥ 0.8).
 - **반복 지시는 공용 정책 파일에만**: 같은 지시를 개인 프롬프트/메시지에 반복하지 말고 `AGENTS.md`, `docs/orchestration/*.md`, `specs/00-spec-template.md`, 훅(`~/.pi/agent/extensions/orca-worker-mode.ts`)에 기록해 세션이 바뀌어도 같은 표준이 적용되게 한다.
+- **자동 강제(스크립트/훅)**: `bash scripts/policy/install_hooks.sh`로 설치되는 `.githooks/pre-commit`·`commit-msg`가 ① 스테이징된 명세의 `Change tier`/`Read first`/TDD 블록 누락을 차단 ② `crates/**` Rust/UI 변경에 테스트 추가가 없으면 커밋 차단(예외: 커밋 메시지 트레일러 `TDD-Exempt: <사유>`) ③ 핵심 경로(`crates/core`, `crates/llm`, `crates/ml`, `crates/server/src/store.rs`·`api.rs`) 변경은 커밋 메시지 `Human-Approved: <승인자/날짜>` 트레일러 없으면 차단 ④ pi worker-mode 훅을 저장소 사본과 자동 동기화. pi 훅은 저장소에서(캡슐 없는 경우) 워커의 git 상태 변경 명령, 리뷰어 범위 밖 쓰기, 정책 파일 쓰기, 증거 없는 완료 보고를 차단하고 보고 누락 시 턴 종료를 넛지한다.
 
 ## 10. Git / 커밋 규칙 (코디네이터)
 

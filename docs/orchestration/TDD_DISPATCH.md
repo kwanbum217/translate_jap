@@ -4,6 +4,8 @@
 근거 문서: [`../guides/TDD.md`](../guides/TDD.md), [`../../AGENTS.md`](../../AGENTS.md) 4장·9장, [`../architecture/CONTRACT.md`](../architecture/CONTRACT.md) 0장 5~7항.
 함께 적용: 변경 등급/승인 [`APPROVAL_TIERS.md`](APPROVAL_TIERS.md), 속도·품질 지표 [`METRICS.md`](METRICS.md), 섀도 모드 [`REVIEW_SHADOW.md`](REVIEW_SHADOW.md). 명세에는 `Change tier`를 적고, 완료 시 지표 1행을 기록한다.
 
+**자동 강제**: 새 세션/머신에서 `bash scripts/policy/install_hooks.sh`를 1회 실행한다. 이후 ① 워커 시작은 `python3 scripts/policy/worker_start.py <spec-file> [orca worker-start args...]` 래퍼가 명세 정책(`Change tier`/`Read first`의 `AGENTS.md`/TDD 블록)을 검증한 뒤에만 `orca orchestration worker-start`를 실행한다. ② `.githooks/pre-commit`·`commit-msg`가 스테이징된 명세 위반, 테스트 없는 `crates/**` 변경(`TDD-Exempt:` 트레일러 예외), 사람 승인 없는 핵심 경로 변경(`Human-Approved:` 트레일러 필수)을 차단한다. ③ pi worker-mode 훅(저장소 모드)이 워커의 git 상태 변경·리뷰어 범위 밖 쓰기·증거 없는 완료 보고를 차단하고 보고 누락 시 종료를 막는다.
+
 ## 1. 코디네이터 불변 규칙
 
 1. **모든 작업 지시는 TDD 방식으로 한다.** 새 `docs/orchestration/specs/*.md` 를 작성하거나 `orca orchestration send` 로 후속 지시를 보낼 때,
