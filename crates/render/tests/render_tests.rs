@@ -296,3 +296,122 @@ fn render_options_default_matches_contract() {
     assert_eq!(d.background_override, None);
 }
 
+#[test]
+fn auto_fit_respects_default_font_size_ceiling() {
+    let bg = RgbImage::from_pixel(800, 400, Rgb([255, 255, 255]));
+    let bbox = BBox::new(20.0, 20.0, 780.0, 380.0);
+    let text = "안녕하세요".to_string();
+    let o = opts();
+
+    let render_with = |font_size: Option<f32>| {
+        let regions = vec![RenderRegion {
+            bbox,
+            ko: text.clone(),
+            class: RegionClass::Speech,
+            font_size,
+            bold: None,
+        }];
+        render_page(&bg, &regions, &o).expect("render")
+    };
+
+    let count_dark = |img: &RgbImage| -> usize {
+        img.pixels()
+            .filter(|p| p.0[0] < 140 && p.0[1] < 140 && p.0[2] < 140)
+            .count()
+    };
+
+    let auto_img = render_with(None);
+    let at_default = render_with(Some(o.default_font_size));
+    let at_max = render_with(Some(o.max_font_size));
+
+    let auto_n = count_dark(&auto_img);
+    let default_n = count_dark(&at_default);
+    let max_n = count_dark(&at_max);
+
+    assert!(auto_n > 0, "auto should render text");
+    assert!(
+        max_n > default_n + default_n / 5,
+        "sanity: max ({max_n}) should be clearly larger than default ({default_n})"
+    );
+    // Auto must not exceed default_font_size ceiling.
+    assert!(
+        auto_n <= default_n + default_n / 10,
+        "auto ({auto_n}) should not exceed default_font_size ceiling ({default_n}); max would be {max_n}"
+    );
+}
+
+#[test]
+fn explicit_font_size_clamped_to_max_font_size() {
+    let bg = RgbImage::from_pixel(800, 400, Rgb([255, 255, 255]));
+    let bbox = BBox::new(20.0, 20.0, 780.0, 380.0);
+    let text = "안녕하세요".to_string();
+    let o = opts();
+    let render_with = |font_size: Option<f32>| {
+        let regions = vec![RenderRegion {
+            bbox,
+            ko: text.clone(),
+            class: RegionClass::Speech,
+            font_size,
+            bold: None,
+        }];
+        render_page(&bg, &regions, &o).expect("render")
+    };
+    let count_dark = |img: &RgbImage| -> usize {
+        img.pixels()
+            .filter(|p| p.0[0] < 140 && p.0[1] < 140 && p.0[2] < 140)
+            .count()
+    };
+    let at_max = count_dark(&render_with(Some(o.max_font_size)));
+    let over_max = count_dark(&render_with(Some(200.0)));
+    assert!(
+        over_max <= at_max + at_max / 10,
+        "explicit over max ({over_max}) should clamp to max ({at_max})"
+    );
+    assert!(over_max > 0);
+}
+
+#[test]
+fn html_uses_design_system_tokens_and_no_decorative_effects() {
+    let doc = TranslationDocument {
+        title: "테스트".to_string(),
+        generated_at: 0,
+        source: None,
+        pages: vec![PageDocument {
+            page_idx: 0,
+            page_number: 1,
+            original_file: None,
+            translated_file: Some("tr/001.webp".to_string()),
+            regions: vec![RegionDocument {
+                idx: 0,
+                class: "speech".to_string(),
+                jp: "こんにちは".to_string(),
+                ko: "안녕".to_string(),
+            }],
+        }],
+    };
+    let html = document_to_html(&doc);
+
+    // Required design tokens / styles
+    assert!(html.contains("#f5f5f7"), "should use parchment surface");
+    assert!(html.contains("17px"), "body font size 17px");
+    assert!(html.contains("1.47"), "body line-height 1.47");
+    assert!(html.contains("#0066cc"), "Action Blue link color");
+    assert!(html.contains("border-radius: 18px"), "utility card radius 18px");
+    assert!(html.contains("#e0e0e0"), "hairline border color");
+
+    // Forbidden decorative effects / old tokens
+    let lower = html.to_lowercase();
+    assert!(!lower.contains("gradient"), "no decorative gradients");
+    assert!(!lower.contains("box-shadow"), "no shadows");
+    assert!(!lower.contains("text-shadow"), "no shadows");
+    assert!(!lower.contains("color-scheme"), "should not declare color-scheme dark toggle");
+
+    // Preserve essentials
+    assert!(html.contains("<!doctype html>"));
+    assert!(html.contains("lang=\"ko\""));
+    assert!(html.contains("Page 1"));
+    assert!(html.contains("<img src=\"tr/001.webp\""));
+    assert!(html.contains("안녕"));
+    assert!(html.contains("Source:") == false); // no source in this doc
+}
+

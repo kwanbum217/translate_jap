@@ -89,18 +89,18 @@ pub fn document_to_html(doc: &TranslationDocument) -> String {
     out.push_str(&format!("  <title>{}</title>\n", escape_html(&doc.title)));
     out.push_str("  <style>\n");
     out.push_str(
-        "    :root { color-scheme: light dark; }\n\
-    body { font-family: \"Noto Sans KR\", \"Apple SD Gothic Neo\", \"Malgun Gothic\", sans-serif; margin: 24px; line-height: 1.5; }\n\
-    h1 { margin-bottom: 0.25rem; }\n\
-    .meta { color: #555; margin-bottom: 1.5rem; }\n\
-    .page { margin: 24px 0 40px; padding-top: 8px; border-top: 1px solid #ddd; }\n\
-    .page img { max-width: 100%; height: auto; border: 1px solid #ddd; border-radius: 4px; margin: 8px 0 12px; }\n\
+        "    body { margin: 24px; font-family: \"Noto Sans KR\", \"Apple SD Gothic Neo\", \"Malgun Gothic\", sans-serif; font-size: 17px; line-height: 1.47; color: #1d1d1f; background: #f5f5f7; }\n\
+    a { color: #0066cc; text-decoration: none; }\n\
+    h1 { margin: 0 0 0.25rem; font-weight: 600; }\n\
+    .meta { color: #333333; margin-bottom: 24px; }\n\
+    .page { margin: 24px 0; padding: 24px; background: #ffffff; border: 1px solid #e0e0e0; border-radius: 18px; }\n\
+    .page img { max-width: 100%; height: auto; border: 1px solid #e0e0e0; border-radius: 8px; margin: 8px 0 12px; }\n\
     table { border-collapse: collapse; width: 100%; font-size: 14px; }\n\
-    th, td { border: 1px solid #ccc; padding: 6px 8px; vertical-align: top; text-align: left; }\n\
-    th { background: #f5f5f5; }\n\
+    th, td { border: 1px solid #e0e0e0; padding: 8px 10px; vertical-align: top; text-align: left; }\n\
+    th { background: #f5f5f7; font-weight: 600; }\n\
     .idx { width: 3em; text-align: right; }\n\
     .class { width: 7em; }\n\
-    .empty { color: #777; font-style: italic; }\n\
+    .empty { color: #7a7a7a; font-style: italic; }\n\
   ",
     );
     out.push_str("  </style>\n</head>\n<body>\n");

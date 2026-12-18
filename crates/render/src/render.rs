@@ -139,14 +139,15 @@ fn fit_font_size(
         return shrink_to_fit(font_system, text, attrs, inner_w, inner_h, min_size, start, opts);
     }
 
-    // No explicit size: pick largest size in [min, max] that fits.
+    // No explicit size: pick largest size in [min, default_font_size ceiling] that fits.
+    let auto_max = opts.default_font_size.clamp(min_size, max_size);
     if text_fits(font_system, text, attrs, inner_w, inner_h, min_size, opts) {
         let mut lo = min_size;
-        let mut hi = max_size;
+        let mut hi = auto_max;
         let mut best = min_size;
         while lo <= hi {
             let mid = ((lo + hi) / 2.0).floor();
-            let mid = mid.clamp(min_size, max_size);
+            let mid = mid.clamp(min_size, auto_max);
             if text_fits(font_system, text, attrs, inner_w, inner_h, mid, opts) {
                 best = mid;
                 lo = mid + 1.0;
@@ -156,7 +157,7 @@ fn fit_font_size(
                 }
                 hi = mid - 1.0;
             }
-            if lo > max_size {
+            if lo > auto_max {
                 break;
             }
         }
