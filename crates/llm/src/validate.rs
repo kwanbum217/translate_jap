@@ -246,7 +246,7 @@ pub(crate) fn validate_partial(
         }
         if let Some(jp) = jp_by_id.get(id) {
             let source_numbers = digit_sequences(jp);
-            if !source_numbers.is_empty() && digit_sequences(&ko) != source_numbers {
+            if !source_numbers.is_empty() && !numbers_preserved(&source_numbers, &ko) {
                 issues.push(ValidationIssue::NumberMismatch {
                     id: *id,
                     text: ko.clone(),
@@ -359,6 +359,82 @@ fn digit_sequences(text: &str) -> Vec<String> {
         out.push(current);
     }
     out
+}
+
+/// Accept identical digit sequences, or Korean cardinal forms for values 0..=99.
+/// Values above 99 require the original digit sequence; Korean numeral parsing is
+/// intentionally bounded to avoid accepting ambiguous or incomplete expressions.
+fn numbers_preserved(source: &[String], ko: &str) -> bool {
+    let translated = digit_sequences(ko);
+    if translated == source {
+        return true;
+    }
+    if !translated.is_empty() || source.len() != 1 {
+        return false;
+    }
+    let Ok(value) = source[0].parse::<u16>() else {
+        return false;
+    };
+    value <= 99
+        && korean_number_forms(value)
+            .iter()
+            .any(|form| ko.contains(form))
+}
+
+fn korean_number_forms(value: u16) -> Vec<String> {
+    const SINO: [&str; 10] = ["영", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"];
+    const NATIVE: [&str; 10] = [
+        "", "하나", "둘", "셋", "넷", "다섯", "여섯", "일곱", "여덟", "아홉",
+    ];
+    const COUNTER: [&str; 10] = [
+        "", "한", "두", "세", "네", "다섯", "여섯", "일곱", "여덟", "아홉",
+    ];
+    const TENS: [&str; 10] = [
+        "", "열", "스물", "서른", "마흔", "쉰", "예순", "일흔", "여든", "아흔",
+    ];
+    let mut forms = Vec::new();
+    let n = value as usize;
+    if value == 0 {
+        forms.extend(["영".to_string(), "공".to_string()]);
+    } else if value < 10 {
+        forms.extend([
+            NATIVE[n].to_string(),
+            COUNTER[n].to_string(),
+            SINO[n].to_string(),
+        ]);
+    } else if value == 10 {
+        forms.extend(["열".into(), "십".into()]);
+    } else if value < 20 {
+        let one = n % 10;
+        forms.push(format!("열{}", COUNTER[one]));
+        forms.push(format!("십{}", SINO[one]));
+        if one == 2 {
+            forms.push("열둘".into());
+        }
+        if one == 3 {
+            forms.push("열셋".into());
+        }
+        if one == 4 {
+            forms.push("열넷".into());
+        }
+    } else {
+        let tens = n / 10;
+        let ones = n % 10;
+        forms.push(format!("{}{}", TENS[tens], COUNTER[ones]));
+        forms.push(format!("{}{}", TENS[tens], NATIVE[ones]));
+        if ones == 0 {
+            forms.push(TENS[tens].into());
+        }
+        forms.push(format!(
+            "{}십{}",
+            if tens == 1 { "" } else { SINO[tens] },
+            SINO[ones]
+        ));
+        if ones == 0 {
+            forms.push(format!("{}십", if tens == 1 { "" } else { SINO[tens] }));
+        }
+    }
+    forms
 }
 
 /// JP-aware length validation used by `translate_page`.
@@ -625,6 +701,26 @@ mod tests {
             matches!(run(&mk_input("3人", vec![]), "사람"), Err(issues) if issues.iter().any(|i| matches!(i, ValidationIssue::NumberMismatch { id: 0, .. })))
         );
         assert!(run(&mk_input("3人", vec![]), "3명").is_ok());
+        assert!(
+            run(
+                &mk_input("2人とも...一緒に...いるわ...ッ♡", vec![]),
+                "두 사람 모두... 같이... 있는 거야... 아아♡"
+            )
+            .is_ok()
+        );
+        assert!(
+            run(
+                &mk_input("鬼頭家の嫁でボウズ2人の母ちゃんの......ッ!", vec![]),
+                "귀두가의 아내이자 두 명의 아이의 엄마인......!"
+            )
+            .is_ok()
+        );
+        assert!(run(&mk_input("2人", vec![]), "세 사람").is_err());
+        assert!(run(&mk_input("12", vec![]), "스물").is_err());
+        assert!(run(&mk_input("3年", vec![]), "삼 년").is_ok());
+        assert!(run(&mk_input("3年", vec![]), "년").is_err());
+        assert!(run(&mk_input("２人", vec![]), "두 명").is_ok());
+        assert!(run(&mk_input("人", vec![]), "사람").is_ok());
         assert!(run(&mk_input("３人", vec![]), "3명").is_ok());
         assert!(run(&mk_input("人", vec![]), "사람").is_ok());
         let normalized = run(&mk_input("歓声", vec![]), "야・・・똥・・・").unwrap();
