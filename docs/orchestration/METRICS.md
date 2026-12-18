@@ -87,6 +87,23 @@
 - ▶️ `36-reviewer-translation-engine-spike` 시작 예정(35 결과를 기준선 A로 재사용).
 - ⚠️ ML 워커는 자동 강제 패치 이전에 시작된 세션이라 완료 보고에 테스트 매트릭스/Red 증거가 누락 → 코디네이터가 `TDD_DISPATCH.md` 표준 블록을 재첨부해 보완 보고를 받은 뒤 수락. 신규 워커는 pi 훅이 같은 누락을 전송 단계에서 차단한다.
 
+## 4.4 최적화 웨이브 결과 (2026-12-18, 37~48)
+
+| 작업 / dispatch | 모델 | tier | 결과 | 품질 | 테스트 증감 |
+|---|---|---|---|---|---|
+| 37r2/42 LaMa 필터·coarse (`ctx_d8a4491768cd`/`ctx_667605c4de3c`) | Claude Haiku 5.5 medium / opencode-go iceman | 핵심 | inpaint 40~84s → **1.1~1.9s/페이지** (30× 감소, 기준선 1215s→41s) | 비마스크 변경 0, coarse 마스크 내 블러 트레이드오프(windowed 폴백) | +31 (ml 99) |
+| 38/41 LLM 검증·복구 (`ctx_f73e30f5a106`/`ctx_f9cc5913bff8`) | free→Claude Haiku | 핵심 | JSON 균형 추출·기호 오탐 제거, 실패 10→7p | 실제 실패 회복, 재시도 계약 유지 | +26 (llm 81) |
+| 39r3 pipeline (`ctx_744f6e960bc1`) | Claude Haiku 5.5 medium | 일상 | 번역·인페인트 중첩, 실패p 원본 폴백, PNG offload | 출력 36/36 완결성 | +33 (server 84) |
+| 40 EngineSpike-R2 (`ctx_cda83fb1aa20`) | Claude Haiku 5.5 medium | 탐색 | 4B/Qwen3/하이브리드 모두 **No-Go** | 기준선 유지 결정 | 0 |
+| 43r3 detector dedupe (`ctx_39571a108414`) | opencode-go subq-savant | 일상 | 세로열 병합 가드·cross-class 중복 제거 (p1 중복 2→1) | p3는 tall strip 분할로 별도 해결 | +7 |
+| 44/48 E2E (`ctx_caac37cc8e92`/`ctx_86eb345cc3ee`) | opencode-go subq-savant | 탐색 | 23.7분→**4.85분 (4.9×)**, 실패 10→5, InvalidJson 0 | **P0 2건 해소**, p3 6→14영역, 말풍선 넘침 잔여 | 0 (검증 287p/2i) |
+| 45 mask scope (`ctx_cdcb9f6addcb`) | opencode-go subq-savant | 일상 | bbox0 오검출 제거·마스크 스코프·캐시 키 분리 | p1 픽셀 변경 0, p33 변경 0.15% | +14 |
+| 46 LLM budget/retry (`ctx_571bffcbc02c`) | opencode-go subq-savant | 핵심 | num_predict 4096, 재시도 3회(0.2/0.1/0.3) | InvalidJson 2→0; 실패 집합 변동 잔여 | +23 (llm 81) |
+| 47 tall split (`ctx_13c8dc2c18eb`) | opencode-go subq-savant | 일상 | p3 tall strip 마스크 y-공백 분할(6/4밴드) | p3 병합 잡음 소멸 | +12 (ml 99) |
+
+- **미해결/후속**: translate 379s(82%) 병목(재시도 24회·출력 4096), 실패 페이지 5p 집합 불안정(ChineseMix/JapaneseRemains), 말풍선 경계 넘침·작은 글자·OCR `ー` 반복 잡음.
+- **모델 전환 기록**: Claude CLI 주간 한도 99%(리셋 20:00 KST)로 1% 우선 정책을 소진 → OpenRouter 무료 일일 한도(리셋 09:00 KST) 소진 → **opencode-go/subq-savant-1.4-free**로 42~48 수행(전부 정상 완료).
+
 ## 5. 표 템플릿 (복사용)
 
 | 작업 / dispatch | 모델 | tier | t0 | t3 | Lead | 검증 종료 t4 | First-pass? | Rework 수 | Escaped defect | 테스트 증감 | 비고 |

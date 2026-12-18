@@ -114,5 +114,5 @@ TDD 원칙(`docs/guides/TDD.md`)에 따라 **CONTRACT/PLAN 요구사항별 테�
 | CLI health/models | `translate-jap health`, `translate-jap models` | ✅ (e2e-pipeline-qa: models/health OK) |
 | 샘플 1~3페이지 번역 산출물 | `translate-jap translate ~/Downloads/山姫の実 好美 第3話 --from 1 --to 3 --out data/outputs/e2e-post-coreml-20261218-140035` (+`--force` 1p) | ✅ 3 done/0 failed, CoreML 오류 0건, 산출물 완비, 실제 LLM 734ms/13111ms (`docs/qa/ml-coreml-fix-e2e.md`) |
 | 서버 API 스모크 | `serve --port 8799 --no-warmup` + `/api/health` | ✅ `status: ok`, models 3종 true, Ollama ok (`docs/qa/ml-coreml-fix-e2e.md`) |
-| 전체 36페이지 배치 + P50/P95 | 배치 스크립트, `docs/qa/` | ⬜ |
+| 전체 36페이지 배치 + P50/P95 | 콜드 fresh data dir, `docs/reviews/optimization-e2e-review2.md` | ✅ 4.9× (290.6s), inpaint 30× 감소, inpaint P50 1.40s/P95 2.23s, translate P50 11.9s/P95 25.3s, 성공 31/실패 5, 출력 36/36 |
 | UI E2E + Apple 디자인 체크리스트 | serve + 브라우저 리뷰, `docs/reviews/` | ⬜ |
