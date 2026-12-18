@@ -150,13 +150,13 @@ pub fn translation_json_schema() -> serde_json::Value;
 /// 번역 캐시 키(코어 hash::translation_cache_key 사용). model + PROMPT_VERSION(v2) + 시스템 프롬프트 해시 + 매칭 용어집 + regions(id/jp/class) 로 결정적. **직전 페이지 문맥(previous)은 프롬프트에는 포함되지만 캐시 키에서는 제외**(고정 빈 해시)해 웜 재실행/타이밍 변경에도 캐시가 흔들리지 않는다.
 pub fn cache_key(model: &str, input: &PageInput) -> String;
 
-pub enum ValidationIssue { InvalidJson(String), MissingId(i64), UnexpectedId(i64), DuplicateId(i64), EmptyTranslation(i64), JapaneseRemains { id: i64, text: String }, ChineseMix { id: i64, text: String }, TooLong { id: i64, len: usize }, RefusalOrExplanation { id: i64, text: String } }
+pub enum ValidationIssue { InvalidJson(String), MissingId(i64), UnexpectedId(i64), DuplicateId(i64), EmptyTranslation(i64), JapaneseRemains { id: i64, text: String }, ChineseMix { id: i64, text: String }, TooLong { id: i64, len: usize }, RefusalOrExplanation { id: i64, text: String }, LatinRemains { id: i64, text: String } }
 /// 응답(content)을 파싱/검증하여 Translation 목록 반환. 실패 시 모든 이슈 Vec.
 pub fn validate_response(content: &str, expected_ids: &[i64]) -> Result<Vec<Translation>, Vec<ValidationIssue>>;
 
 /// 페이지 번역: build_messages → chat(format=schema) → validate.
 /// 실패 시 최대 2회 재시도(총 3회 시도, temperature 0.2→0.1→0.3): 첫 실패에서 유효한 id는 유지하고 **문제 id만 부분 재번역**(같은 시스템 프롬프트 + 대상 id/이전 문제/규칙, 응답은 요청 id만 병합, 요청 밖 id 무시)해 재검증한다. InvalidJson 등으로 유효 id가 없으면 기존 전체 페이지 교정 재시도로 폴백.
-/// 3회 시도 후에도 남은 문제 id가 있으면 **id별 rescue 재번역**: 페이지·이전 문맥·용어집을 뺀 초소형 메시지(같은 고정 시스템 프롬프트 + 해당 id jp/class + 이전 거부 ko + 금지 지시/새 번역 요구)로 id당 최대 2회(temperature 0.5→0.7), 페이지당 총 8회 상한. 성공한 id는 병합하고, 모든 id가 유효할 때만 Ok 반환(부분 반환 없음). TranslateOutcome/Error의 attempts는 페이지 시도 수(1..=3)를 유지.
+/// 3회 시도 후에도 남은 문제 id가 있으면 **id별 rescue 재번역**: 페이지·이전 문맥·용어집을 뺀 초소형 메시지(같은 고정 시스템 프롬프트 + 해당 id jp/class + 이전 거부 ko + 금지 지시/새 번역 요구)로 id당 최대 3회(temperature 0.5→0.7→0.9), 페이지당 총 12회 상한. 성공한 id는 병합하고, 모든 id가 유효할 때만 Ok 반환(부분 반환 없음). TranslateOutcome/Error의 attempts는 페이지 시도 수(1..=3)를 유지. `PROMPT_VERSION = "v3"`.
 /// 페이지 출력 예산 num_predict = max(config, 4096), num_ctx(8192)로 상한.
 /// 최종 실패 시 LlmError::Validation { attempts: 3, issues(남은 문제), raw } 반환. 성공 시 attempts(1~3), translations는 입력 id 순서 전체.
 pub async fn translate_page(client: &OllamaClient, input: &PageInput) -> Result<TranslateOutcome, LlmError>;
@@ -172,6 +172,7 @@ pub async fn translate_page(client: &OllamaClient, input: &PageInput) -> Result<
   - `ko` 비어있지 않고, 앞뒤 공백 제거. 음성 가나(히라가나 U+3041~3096, 가타카나 U+30A1~30FA, U+31F0~31FF, 반각 U+FF66~FF9D) 포함 시 JapaneseRemains. 일본어 블록 기호(`・` U+30FB, `ー` U+30FC, `♪`, `♡`, `…` 등 비음성 기호)는 오탐으로 보지 않는다.
   - 재시도 교정 메시지에는 문제가 된 id/문제 문자·부분과 이슈별 구체 지시(가나→한국어 발음/의성어, 한자→한글만, JSON 객체 하나)를 포함한다.
   - 한자(CJK Unified Ideographs)가 **1자 이상** 포함되면 ChineseMix. (한국어 한자어/중국어 표기 금지; 긴 문장 속 한자 단어도 거부)
+  - ASCII 라틴 알파벳 단어(구두점/하이픈으로 분리된 연속 run)가 **4자 이상**이면 LatinRemains. (2~3자 `OK`, `TV`, `A1`(1자), 숫자/기호/한글은 허용; `exposed`, `kadar`, `together` 등 거부)
   - 길이: `ko.chars().count() > max(80, jp_chars * 6)` 이면 TooLong.
   - `번역:`/`Translation:`/`설명:` 등으로 시작하거나 `\n` 포함 설명조 문장이면 RefusalOrExplanation.
 - 한국어 번역문에 원문 일본어를 그대로 남기지 말 것. SFX class는 자연스러운 한국어 의성어로.
@@ -263,13 +264,13 @@ pub type Result<T> = std::result::Result<T, RenderError>;
 #[derive(Debug, Clone)]
 pub struct RenderRegion { pub bbox: BBox, pub ko: String, pub class: RegionClass, pub font_size: Option<f32>, pub bold: Option<bool> }
 #[derive(Debug, Clone)]
-pub struct RenderOptions { pub font_path: PathBuf, pub font_family: String /*"Noto Sans KR"*/, pub default_font_size: f32 /*40.0*/, pub min_font_size: f32 /*10.0; hard floor*/, pub readable_min_font_size: f32 /*13.0; 선호 가독성 하한*/, pub max_font_size: f32 /*72.0*/, pub line_height_scale: f32 /*1.15*/, pub padding: f32 /*4.0*/, pub color: [u8; 3] /*[20,20,20]*/, pub background_override: Option<[u8; 3]> /*None*/ }
+pub struct RenderOptions { pub font_path: PathBuf, pub font_family: String /*"Noto Sans KR"*/, pub default_font_size: f32 /*40.0*/, pub min_font_size: f32 /*10.0; hard floor*/, pub readable_min_font_size: f32 /*13.0; 선호 가독성 하한*/, pub small_readable_min_font_size: f32 /*18.0; 소형 말풍선 하한*/, pub small_expand_max_px: f32 /*32.0; 소형 영역 측당 최대 확장*/, pub max_font_size: f32 /*72.0*/, pub line_height_scale: f32 /*1.15*/, pub padding: f32 /*4.0*/, pub color: [u8; 3] /*[20,20,20]*/, pub background_override: Option<[u8; 3]> /*None*/ }
 impl Default for RenderOptions { ... font_path: "assets/fonts/NotoSansKR-Variable.ttf" ... }
 
 /// background(인페인팅된 배경) 위에 regions 의 ko 를 bbox 안에 자동 맞춤 조판하여 합성한 새 이미지 반환.
 /// - 가로쓰기, 단어/글리프 단위 줄바꿈(공백 우선, 긴 단어는 글리프 분할), 가운데 정렬, 세로 가운데 정렬.
 /// - font_size 지정 시 그 크기(그래도 bbox 넘치면 줄여서 맞춤), 없으면 bbox 에 맞는 최대 크기를 이진탐색(default_font_size 상한, min_font_size 하한; 최소 크기에서도 넘치면 min 으로 두고 잘라 그리기).
-/// - 레이아웃(`layout.rs`): bbox를 페이지 안으로 클램프하고, 작은 영역은 주변 빈 공간/이웃 경계를 존중하며 제한적으로 확장(페이지 밖 금지). 가독성 하한(`readable_min_font_size`=13)을 우선 시도하고 불가피하면 `min_font_size`(10)까지 축소. 측정 높이/폭은 실제 드로잉 잉크를 포함해 일치해야 하며, 렌더 결과는 페이지/허용 영역 밖으로 나가지 않는다. class==Sfx 도 동일하게 렌더(스타일 옵션은 추후).
+/// - 레이아웃(`layout.rs`): bbox를 페이지 안으로 클램프하고, 작은 영역은 주변 빈 공간/이웃 경계를 존중하며 제한적으로 확장(페이지 밖 금지). 일반 가독성 하한(`readable_min_font_size`=13), 소형 말풍선은 `small_readable_min_font_size`=18 우선(측당 최대 `small_expand_max_px`=32 확장), 불가피하면 `min_font_size`(10)까지 축소. 측정 높이/폭은 실제 드로잉 잉크를 포함해 일치해야 하며, 렌더 결과는 페이지/허용 영역 밖으로 나가지 않는다. class==Sfx 도 동일하게 렌더. `RenderRegion.bold=None`은 auto(숫자/기호만으로 된 짧은 라벨은 bold, 그 외 normal).
 /// - 폰트 파일 로드 실패 시 RenderError::Font.
 pub fn render_page(background: &RgbImage, regions: &[RenderRegion], opts: &RenderOptions) -> Result<RgbImage>;
 
@@ -390,7 +391,7 @@ translate-jap models [--json]      # 모델 경로/누락 여부/크기 출력
 
 `translate` 동작:
 1. `AppConfig::from_env()` (+ `--data-dir` 없음; env/기본값 사용). `ensure_dirs`.
-2. `ingest_path(input, title)` 로 책 등록(같은 경로 재실행 시 새 book 생성해도 무방; `--force` 는 번역 캐시 무시).
+2. `ingest_path(input, title)` 로 책 등록. **멱등 재사용**: `source_path`가 같고 저장된 페이지(bytes 해시·확장자·수)가 입력과 모두 일치하는 기존 book이 있으면 새 book을 만들지 않고 그 book을 반환한다(`store::list_books_by_source_path`). 내용/구성/경로가 다르면 새 book. `ingest_upload`는 기존처럼 새 book. `--force` 는 번역/렌더 캐시를 무시하고 같은 book에서 재계산한다.
 3. `--from`/`--to` 는 **1-based 페이지 번호(포함)**, 생략 시 전체. 내부 idx = n-1 로 변환/클램프.
 4. `PageEngine::load` → `translate_book` (진행 상황 stderr 로그/출력, `--json` 이면 마지막에 BatchSummary JSON 한 줄 stdout).
 5. 결과 문서 생성: 번역된 페이지들의 `PageDocument`(regions: jp/ko/idx/class) + `TranslationDocument` → `translation.json`, `translation.md`, `translation.html`; 번역 이미지들을 `<out>/pages/{idx+1:03}.webp` 로 복사; `<out>/translated.cbz` (`document_to_*` + `export_cbz`). `--out` 생략 시 `data/outputs/{book_id}`.

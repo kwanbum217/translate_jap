@@ -7,7 +7,7 @@ use image::{imageops::FilterType, Rgb, RgbImage};
 use translate_jap_core::BBox;
 
 use crate::error::{RenderError, Result};
-use crate::layout::{self, ExpandCaps};
+use crate::layout;
 use crate::types::{RenderOptions, RenderRegion};
 
 /// Render translated regions onto a background image.
@@ -47,11 +47,8 @@ pub fn render_page(
             fill_rect(&mut canvas, &bbox, bg);
         }
 
-        let weight = if region.bold.unwrap_or(false) {
-            Weight::BOLD
-        } else {
-            Weight::NORMAL
-        };
+        let bold = layout::resolve_bold(region.bold, text);
+        let weight = if bold { Weight::BOLD } else { Weight::NORMAL };
         let attrs = Attrs::new()
             .family(Family::Name(&opts.font_family))
             .weight(weight);
@@ -63,10 +60,7 @@ pub fn render_page(
             .filter_map(|(_, other)| *other)
             .collect();
 
-        // Text is laid out inside `inner`; `placement` is the hard drawing
-        // boundary (page-clamped, includes the padding as slack for glyph
-        // overhang).
-        let (placement, inner) = place_text(
+        let plan = plan_region(
             &mut font_system,
             text,
             &attrs,
@@ -78,40 +72,36 @@ pub fn render_page(
             opts,
         );
 
-        let font_size = choose_text_size(
-            &mut font_system,
-            text,
-            &attrs,
-            &inner,
-            region.font_size,
-            opts,
-        );
-
         draw_text(
             &mut canvas,
             &mut font_system,
             &mut swash_cache,
             text,
             &attrs,
-            font_size,
-            &inner,
-            &placement,
+            plan.font_size,
+            &plan.inner,
+            &plan.placement,
             opts,
         );
 
         // Simple bold fallback for fonts where weight change is subtle:
         // overdraw with a 1px x offset when bold is requested.
-        if region.bold.unwrap_or(false) {
-            let shifted = BBox::new(inner.x1 + 1.0, inner.y1, inner.x2 + 1.0, inner.y2);
+        if bold {
+            let shifted = BBox::new(
+                plan.inner.x1 + 1.0,
+                plan.inner.y1,
+                plan.inner.x2 + 1.0,
+                plan.inner.y2,
+            );
             draw_text(
                 &mut canvas,
                 &mut font_system,
                 &mut swash_cache,
                 text,
                 &attrs,
-                font_size,
+                plan.font_size,
                 &shifted,
-                &placement,
+                &plan.placement,
                 opts,
             );
         }
@@ -240,12 +230,25 @@ fn text_fits(
     extent.height() <= inner_h + 0.5 && extent.width <= inner_w + 0.5
 }
 
-/// Decide where text may be drawn for one region.
+/// Where and how one region is typeset.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RegionPlan {
+    /// Page-clamped drawing boundary (grown when a readable size needs room).
+    placement: BBox,
+    /// Padded area the text is laid out in.
+    inner: BBox,
+    /// Chosen font size in pixels.
+    font_size: f32,
+}
+
+/// Decide placement and font size for one region.
 ///
-/// Returns `(placement, inner)`: `placement` is the page-clamped box that also
-/// bounds drawing (grown when a readable size does not fit), `inner` is the
-/// padded area used for layout.
-fn place_text(
+/// `placement` is the hard drawing boundary (grown when the readability floor
+/// does not fit), `inner` is the padded layout area, and `font_size` is the
+/// largest size in `[readable, start]` that fits (or a shrunk size when it does
+/// not).
+#[allow(clippy::too_many_arguments)]
+fn plan_region(
     font_system: &mut FontSystem,
     text: &str,
     attrs: &Attrs,
@@ -255,15 +258,21 @@ fn place_text(
     page_h: f32,
     explicit_font_size: Option<f32>,
     opts: &RenderOptions,
-) -> (BBox, BBox) {
+) -> RegionPlan {
     let padding = opts.padding.max(0.0);
     let min_size = opts.min_font_size.max(1.0);
     let max_size = opts.max_font_size.max(min_size);
     let start = explicit_font_size
         .unwrap_or(opts.default_font_size)
         .clamp(min_size, max_size);
-    // The readability floor never exceeds the requested size.
-    let readable = opts.readable_min_font_size.max(min_size).min(start);
+    // Small regions (tiny bubbles) get a higher readability floor; the floor
+    // never exceeds the requested size.
+    let floor = layout::readable_floor(
+        bbox,
+        opts.readable_min_font_size,
+        opts.small_readable_min_font_size,
+    );
+    let readable = floor.max(min_size).min(start);
 
     let base_inner = layout::inner_area(bbox, padding, page_w, page_h);
     let needs_room = !text_fits(
@@ -276,28 +285,46 @@ fn place_text(
         opts,
     );
     let placement = if needs_room {
-        layout::expand_bbox(bbox, others, page_w, page_h, ExpandCaps::default())
+        layout::expand_bbox(
+            bbox,
+            others,
+            page_w,
+            page_h,
+            layout::expand_caps_for(bbox, opts.small_expand_max_px),
+        )
     } else {
         *bbox
     };
     let inner = layout::inner_area(&placement, padding, page_w, page_h);
-    (placement, inner)
+    let font_size = choose_text_size(
+        font_system,
+        text,
+        attrs,
+        &inner,
+        start,
+        min_size,
+        readable,
+        opts,
+    );
+    RegionPlan {
+        placement,
+        inner,
+        font_size,
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn choose_text_size(
     font_system: &mut FontSystem,
     text: &str,
     attrs: &Attrs,
     inner: &BBox,
-    explicit_font_size: Option<f32>,
+    start: f32,
+    min_size: f32,
+    readable: f32,
     opts: &RenderOptions,
 ) -> f32 {
-    let min_size = opts.min_font_size.max(1.0);
-    let max_size = opts.max_font_size.max(min_size);
-    let start = explicit_font_size
-        .unwrap_or(opts.default_font_size)
-        .clamp(min_size, max_size);
-    layout::choose_font_size(start, min_size, opts.readable_min_font_size, |size| {
+    layout::choose_font_size(start, min_size, readable, |size| {
         text_fits(
             font_system,
             text,
@@ -534,6 +561,9 @@ pub fn encode_png(image: &RgbImage) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
     use image::Rgb;
+    use translate_jap_core::RegionClass;
+
+    const NEIGHBOR_MARGIN_FOR_TEST: f32 = 3.0;
 
     fn test_font_path() -> Option<std::path::PathBuf> {
         let candidates = [
@@ -692,5 +722,177 @@ mod tests {
             );
         }
         assert!(checked > 0, "no font size was considered fitting");
+    }
+
+    const PAGE_W: f32 = 1967.0;
+    const PAGE_H: f32 = 2880.0;
+
+    fn plan_alone(text: &str, bbox: BBox, others: &[BBox], opts: &RenderOptions) -> RegionPlan {
+        let mut font_system = load_font_system(opts).expect("font system");
+        let attrs = Attrs::new()
+            .family(Family::Name(&opts.font_family))
+            .weight(Weight::NORMAL);
+        plan_region(
+            &mut font_system,
+            text,
+            &attrs,
+            &bbox,
+            others,
+            PAGE_W,
+            PAGE_H,
+            None,
+            opts,
+        )
+    }
+
+    /// Count of dark pixels (all channels below 140) on a white canvas.
+    fn dark_count(img: &RgbImage) -> usize {
+        img.pixels()
+            .filter(|p| p.0[0] < 140 && p.0[1] < 140 && p.0[2] < 140)
+            .count()
+    }
+
+    #[test]
+    fn tiny_bubble_text_is_typeset_above_the_small_readable_floor() {
+        let Some(opts) = test_opts() else {
+            println!("skipping: test font not found");
+            return;
+        };
+        let floor = opts.small_readable_min_font_size;
+        assert!(
+            floor >= 16.0,
+            "small floor must be at least 16px, got {floor}"
+        );
+        for (w, h) in [(60.0_f32, 50.0_f32), (80.0, 60.0), (90.0, 70.0)] {
+            for text in [
+                "앗",
+                "꺄앗하",
+                "기분이 좋아서 흐음",
+                "자, 다음 이곳은 좋아요♪",
+            ] {
+                let bbox = BBox::new(900.0, 1000.0, 900.0 + w, 1000.0 + h);
+                let plan = plan_alone(text, bbox, &[], &opts);
+                assert!(
+                    plan.font_size >= floor,
+                    "tiny {w}x{h} bubble with {text:?} got {}px, expected at least {floor}px (regular floor is {}px)",
+                    plan.font_size,
+                    opts.readable_min_font_size
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tiny_bubble_growth_stays_within_cap_and_page() {
+        let Some(opts) = test_opts() else {
+            println!("skipping: test font not found");
+            return;
+        };
+        let bbox = BBox::new(2.0, 2.0, 62.0, 52.0);
+        let plan = plan_alone("꺄앗하앗아", bbox, &[], &opts);
+        let cap = opts.small_expand_max_px;
+        let p = plan.placement;
+        assert!(
+            p.x1 >= 0.0 && p.y1 >= 0.0,
+            "left/top must stay on page: {p:?}"
+        );
+        assert!(
+            p.x2 <= PAGE_W && p.y2 <= PAGE_H,
+            "right/bottom must stay on page: {p:?}"
+        );
+        assert!(bbox.x1 - p.x1 <= cap + 1e-3, "left growth above cap: {p:?}");
+        assert!(bbox.y1 - p.y1 <= cap + 1e-3, "top growth above cap: {p:?}");
+        assert!(
+            p.x2 - bbox.x2 <= cap + 1e-3,
+            "right growth above cap: {p:?}"
+        );
+        assert!(
+            p.y2 - bbox.y2 <= cap + 1e-3,
+            "bottom growth above cap: {p:?}"
+        );
+        assert!(
+            plan.inner.x1 >= p.x1 && plan.inner.x2 <= p.x2,
+            "inner escapes placement"
+        );
+    }
+
+    #[test]
+    fn tiny_bubble_growth_never_touches_neighbour() {
+        let Some(opts) = test_opts() else {
+            println!("skipping: test font not found");
+            return;
+        };
+        let bbox = BBox::new(900.0, 1000.0, 960.0, 1050.0);
+        // Neighbour only 8px to the right: growth must leave the gap intact.
+        let neighbour = BBox::new(968.0, 1000.0, 1040.0, 1050.0);
+        let plan = plan_alone("꺄앗하앗아", bbox, &[neighbour], &opts);
+        assert!(
+            plan.placement.x2 <= neighbour.x1 - NEIGHBOR_MARGIN_FOR_TEST + 1e-3,
+            "placement {:?} eats into neighbour {:?}",
+            plan.placement,
+            neighbour
+        );
+    }
+
+    #[test]
+    fn regular_region_keeps_regular_readable_floor_and_size() {
+        let Some(opts) = test_opts() else {
+            println!("skipping: test font not found");
+            return;
+        };
+        let bbox = BBox::new(100.0, 100.0, 500.0, 400.0);
+        let plan = plan_alone("안녕하세요, 만화 번역 테스트입니다!", bbox, &[], &opts);
+        assert_eq!(plan.placement, bbox, "regular region must not be grown");
+        assert!(plan.font_size >= opts.readable_min_font_size);
+    }
+
+    #[test]
+    fn numeric_region_without_style_is_drawn_bold() {
+        let Some(opts) = test_opts() else {
+            println!("skipping: test font not found");
+            return;
+        };
+        let draw = |text: &str, bold: Option<bool>| {
+            let bg = RgbImage::from_pixel(200, 120, Rgb([255, 255, 255]));
+            let regions = vec![RenderRegion {
+                bbox: BBox::new(20.0, 20.0, 110.0, 90.0),
+                ko: text.to_string(),
+                class: RegionClass::Other,
+                font_size: None,
+                bold,
+            }];
+            dark_count(&render_page(&bg, &regions, &opts).expect("render"))
+        };
+        let auto = draw("33", None);
+        let explicit_bold = draw("33", Some(true));
+        let normal = draw("33", Some(false));
+        assert_eq!(
+            auto, explicit_bold,
+            "auto bold for digits must equal explicit bold"
+        );
+        assert!(
+            auto > normal,
+            "bold digits must carry more ink: auto={auto} normal={normal}"
+        );
+    }
+
+    #[test]
+    fn hangul_sentence_without_style_stays_normal_weight() {
+        let Some(opts) = test_opts() else {
+            println!("skipping: test font not found");
+            return;
+        };
+        let draw = |bold: Option<bool>| {
+            let bg = RgbImage::from_pixel(200, 120, Rgb([255, 255, 255]));
+            let regions = vec![RenderRegion {
+                bbox: BBox::new(20.0, 20.0, 110.0, 90.0),
+                ko: "안녕".to_string(),
+                class: RegionClass::Speech,
+                font_size: None,
+                bold,
+            }];
+            dark_count(&render_page(&bg, &regions, &opts).expect("render"))
+        };
+        assert_eq!(draw(None), draw(Some(false)));
     }
 }

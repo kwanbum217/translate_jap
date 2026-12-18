@@ -178,6 +178,60 @@ pub(crate) fn choose_font_size(
     }
 }
 
+/// Boxes whose area is at most this many px² follow the small-region policy
+/// (tiny speech bubbles, roughly 2,700~8,000 px² on a 1967×2880 page).
+pub(crate) const SMALL_REGION_AREA: f32 = 8000.0;
+
+/// Longest run of non-space characters that still counts as a short
+/// number/symbol label (e.g. `33`, `!?`).
+pub(crate) const SHORT_LABEL_MAX_CHARS: usize = 4;
+
+/// Whether `bbox` is a small region (tiny bubble) by its area.
+pub(crate) fn is_small_region(bbox: &BBox) -> bool {
+    let area = bbox.width() * bbox.height();
+    bbox.width() > 0.0 && bbox.height() > 0.0 && area <= SMALL_REGION_AREA
+}
+
+/// Readability floor for one region: small regions use `small`, every other
+/// region uses `regular`. The small floor never drops below the regular one.
+pub(crate) fn readable_floor(bbox: &BBox, regular: f32, small: f32) -> f32 {
+    if is_small_region(bbox) {
+        small.max(regular)
+    } else {
+        regular
+    }
+}
+
+/// Growth limits for one region. Small regions may grow further (up to
+/// `small_max_px` per side) so their text can reach the readability floor.
+pub(crate) fn expand_caps_for(bbox: &BBox, small_max_px: f32) -> ExpandCaps {
+    if is_small_region(bbox) {
+        ExpandCaps {
+            ratio: 0.75,
+            min_px: 12.0,
+            max_px: small_max_px.max(0.0),
+        }
+    } else {
+        ExpandCaps::default()
+    }
+}
+
+/// True for short labels made only of digits and symbols (no letters), such as
+/// `33`, `12` or `!?`. Empty or whitespace-only text is never a label.
+pub(crate) fn is_short_numeric_or_symbol(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
+    !chars.is_empty()
+        && chars.len() <= SHORT_LABEL_MAX_CHARS
+        && chars.iter().all(|c| c.is_numeric() || !c.is_alphanumeric())
+}
+
+/// Effective bold flag: an explicit style wins; otherwise short number/symbol
+/// labels are bold (source typesetting often uses heavy digits) and everything
+/// else is normal weight.
+pub(crate) fn resolve_bold(explicit: Option<bool>, text: &str) -> bool {
+    explicit.unwrap_or_else(|| is_short_numeric_or_symbol(text))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,5 +344,100 @@ mod tests {
         assert_eq!(choose_font_size(40.0, 10.0, 13.0, |s| s <= 8.0), 10.0);
         // Start below the readability floor: readable is capped by start.
         assert_eq!(choose_font_size(11.0, 10.0, 13.0, |_| true), 11.0);
+    }
+
+    #[test]
+    fn small_region_is_classified_by_box_area() {
+        // Tiny speech bubbles (about 2,700~4,000 px²) and a bit larger ones are small.
+        assert!(is_small_region(&bbox(0.0, 0.0, 60.0, 50.0)));
+        assert!(is_small_region(&bbox(0.0, 0.0, 80.0, 60.0)));
+        assert!(is_small_region(&bbox(0.0, 0.0, 90.0, 70.0)));
+        assert!(is_small_region(&bbox(0.0, 0.0, 96.0, 80.0)));
+        // Regular regions and degenerate boxes are not small.
+        assert!(!is_small_region(&bbox(0.0, 0.0, 100.0, 100.0)));
+        assert!(!is_small_region(&bbox(0.0, 0.0, 200.0, 150.0)));
+        assert!(!is_small_region(&bbox(10.0, 10.0, 10.0, 60.0)));
+    }
+
+    #[test]
+    fn readable_floor_is_raised_only_for_small_regions() {
+        let tiny = bbox(0.0, 0.0, 60.0, 50.0);
+        let large = bbox(0.0, 0.0, 300.0, 200.0);
+        assert_eq!(readable_floor(&tiny, 13.0, 18.0), 18.0);
+        assert_eq!(readable_floor(&large, 13.0, 18.0), 13.0);
+        // The small floor never drops below the regular floor.
+        assert_eq!(readable_floor(&tiny, 20.0, 18.0), 20.0);
+    }
+
+    #[test]
+    fn small_region_expand_caps_are_wider_than_regular_growth() {
+        let tiny = bbox(0.0, 0.0, 60.0, 50.0);
+        let large = bbox(0.0, 0.0, 300.0, 200.0);
+        let small = expand_caps_for(&tiny, 32.0);
+        assert_eq!(small.max_px, 32.0);
+        assert!(small.ratio > ExpandCaps::default().ratio);
+        assert_eq!(expand_caps_for(&large, 32.0), ExpandCaps::default());
+    }
+
+    #[test]
+    fn small_region_growth_is_capped_per_side() {
+        let caps = expand_caps_for(&bbox(900.0, 1000.0, 960.0, 1050.0), 32.0);
+        let out = expand_bbox(
+            &bbox(900.0, 1000.0, 960.0, 1050.0),
+            &[],
+            1967.0,
+            2880.0,
+            caps,
+        );
+        assert_eq!(out.x1, 900.0 - 32.0);
+        assert_eq!(out.x2, 960.0 + 32.0);
+        assert_eq!(out.y1, 1000.0 - 32.0);
+        assert_eq!(out.y2, 1050.0 + 32.0);
+    }
+
+    #[test]
+    fn small_region_growth_keeps_neighbour_margin_and_page_edge() {
+        let caps = expand_caps_for(&bbox(0.0, 0.0, 60.0, 50.0), 32.0);
+        // Neighbour 10px to the right: only (10 - 3) / 2 = 3.5px may be used.
+        let neighbour = bbox(70.0, 0.0, 120.0, 50.0);
+        let out = expand_bbox(
+            &bbox(0.0, 0.0, 60.0, 50.0),
+            &[neighbour],
+            1967.0,
+            2880.0,
+            caps,
+        );
+        assert!(out.x2 <= 60.0 + 3.5 + 1e-4, "grew into neighbour: {out:?}");
+        assert!(out.x2 < neighbour.x1);
+        // Page corner: nothing may grow past x1 = 0 or y1 = 0.
+        assert_eq!(out.x1, 0.0);
+        assert_eq!(out.y1, 0.0);
+    }
+
+    #[test]
+    fn numeric_and_symbol_only_short_text_is_bold_by_default() {
+        assert!(is_short_numeric_or_symbol("33"));
+        assert!(is_short_numeric_or_symbol("12"));
+        assert!(is_short_numeric_or_symbol("!?"));
+        assert!(is_short_numeric_or_symbol("1.5"));
+        assert!(is_short_numeric_or_symbol(" 33 "));
+    }
+
+    #[test]
+    fn hangul_empty_and_long_text_is_not_bold_by_default() {
+        assert!(!is_short_numeric_or_symbol("앗"));
+        assert!(!is_short_numeric_or_symbol("안녕"));
+        assert!(!is_short_numeric_or_symbol("33번"));
+        assert!(!is_short_numeric_or_symbol(""));
+        assert!(!is_short_numeric_or_symbol("   "));
+        assert!(!is_short_numeric_or_symbol("12345678"));
+    }
+
+    #[test]
+    fn explicit_bold_flag_overrides_the_heuristic() {
+        assert!(resolve_bold(None, "33"));
+        assert!(!resolve_bold(None, "앗"));
+        assert!(!resolve_bold(Some(false), "33"));
+        assert!(resolve_bold(Some(true), "안녕"));
     }
 }

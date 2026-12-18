@@ -398,6 +398,23 @@ impl Store {
             .ok_or_else(|| Error::not_found(format!("book {id}")))
     }
 
+    /// Books created from exactly `source_path` (newest first, same order as
+    /// [`Store::list_books`]), with aggregate counts.
+    pub fn list_books_by_source_path(&self, source_path: &str) -> Result<Vec<Book>> {
+        let sql = format!(
+            "{} WHERE books.source_path = ?1 ORDER BY created_at DESC, id ASC",
+            book_select()
+        );
+        let conn = self.lock();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![source_path], book_from_row)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
     /// Fetch a book together with its pages (ordered by idx).
     pub fn get_book_detail(&self, id: &str) -> Result<BookDetail> {
         let book = self.get_book(id)?;

@@ -1,5 +1,6 @@
 use aho_corasick::AhoCorasickBuilder;
 
+use crate::client::RESCUE_TEMPERATURES;
 use crate::{ChatMessage, GlossaryItem, PageInput, RegionInput, PROMPT_VERSION};
 
 /// Fixed system prompt (byte-identical across calls).
@@ -117,7 +118,7 @@ pub(crate) fn build_partial_messages(
     }
 
     user.push_str(
-        "\n[규칙]\n- 위 대상 id만 포함한 {\"translations\":[{\"id\":0,\"ko\":\"...\"}]} JSON 객체 하나만 출력하라.\n- 가나/한자/중국어를 남기지 말고, 빈 번역을 쓰지 말고, 설명/코드펜스를 쓰지 마라.\n",
+        "\n[규칙]\n- 위 대상 id만 포함한 {\"translations\":[{\"id\":0,\"ko\":\"...\"}]} JSON 객체 하나만 출력하라.\n- 가나/한자/중국어/영문 단어(알파벳 4자 이상)를 남기지 말고, 빈 번역을 쓰지 말고, 설명/코드펜스를 쓰지 마라.\n",
     );
 
     vec![
@@ -141,8 +142,9 @@ pub(crate) fn build_rescue_messages(
     problem_lines: &[String],
     retry: u32,
 ) -> Vec<ChatMessage> {
+    let budget = RESCUE_TEMPERATURES.len();
     let mut user = format!(
-        "[단일 항목 재번역] rescue {retry}/2\n아래 id {id} 하나만 다시 번역하라. 페이지의 다른 항목은 보지도 출력하지도 마라.\n\n[대상]\n"
+        "[단일 항목 재번역] rescue {retry}/{budget}\n아래 id {id} 하나만 다시 번역하라. 페이지의 다른 항목은 보지도 출력하지도 마라.\n\n[대상]\n"
     );
     let targets: Vec<PromptRegion<'_>> = input
         .regions
@@ -176,11 +178,15 @@ pub(crate) fn build_rescue_messages(
 
     user.push_str("\n[강한 금지]\n");
     if retry > 1 {
-        user.push_str("- 두 번째 시도다. 위 이전 번역들과 다른, 새 표현으로 번역하라.\n");
+        user.push_str(&format!(
+            "- {} 시도다. 위 이전 번역들과 다른, 새 표현으로 번역하라.\n",
+            ordinal_ko(retry)
+        ));
     }
     user.push_str(
         "- 이전 번역과 같은 문자열을 다시 출력하지 마라. 반드시 이전과 다른 새 번역을 만들어라.\n\
 - 한자/중국어/일본어 가나를 한 글자도 남기지 마라. 한국어 한글(필요한 의성어 포함)로만 써라.\n\
+- 영문 단어(알파벳 4자 이상)를 남기지 마라. 영문 단어는 한국어 발음이나 한국어 표현으로 바꿔라.\n\
 - 설명, 코드펜스, 서론, 주석을 쓰지 마라.\n\n[규칙]\n",
     );
     user.push_str(&format!(
@@ -191,6 +197,15 @@ pub(crate) fn build_rescue_messages(
         ChatMessage::system(system_prompt()),
         ChatMessage::user(user),
     ]
+}
+
+/// Korean ordinal for a 1-based rescue try: 두 번째, 세 번째, then 4번째 …
+fn ordinal_ko(n: u32) -> String {
+    match n {
+        2 => "두 번째".to_string(),
+        3 => "세 번째".to_string(),
+        n => format!("{n}번째"),
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -414,6 +429,48 @@ mod tests {
         assert!(user.contains("이전과 다른"), "no-reuse rule missing: {user}");
         assert!(user.contains("\"id\":1"), "single-id output shape missing: {user}");
         assert!(!user.contains("\"id\":0"), "other id in output shape: {user}");
+    }
+
+    #[test]
+    fn rescue_messages_third_try_is_labelled_with_budget_of_three() {
+        let input = sample_input();
+        let msgs = build_rescue_messages(
+            &input,
+            1,
+            &["가".to_string(), "나".to_string()],
+            &[],
+            3,
+        );
+        let user = &msgs[1].content;
+        assert!(user.contains("rescue 3/3"), "budget marker missing: {user}");
+        assert!(user.contains("세 번째"), "third try marker missing: {user}");
+    }
+
+    #[test]
+    fn rescue_and_partial_messages_forbid_latin_words() {
+        let input = sample_input();
+        let rescue = build_rescue_messages(&input, 1, &[], &[], 1);
+        assert!(rescue[1].content.contains("영문"), "rescue latin rule missing: {}", rescue[1].content);
+        let partial = build_partial_messages(&input, &[1], &[]);
+        assert!(partial[1].content.contains("영문"), "partial latin rule missing: {}", partial[1].content);
+    }
+
+    #[test]
+    fn rescue_message_shows_problem_words_from_latin_hint() {
+        let input = sample_input();
+        let msgs = build_rescue_messages(
+            &input,
+            1,
+            &[],
+            &["id 1: \"exposed\" 에 영문 단어가 남아 있다(문제 단어: exposed).".to_string()],
+            1,
+        );
+        assert!(msgs[1].content.contains("문제 단어: exposed"), "{}", msgs[1].content);
+    }
+
+    #[test]
+    fn prompt_version_is_v3_for_latin_rule() {
+        assert_eq!(crate::PROMPT_VERSION, "v3");
     }
 
     #[test]

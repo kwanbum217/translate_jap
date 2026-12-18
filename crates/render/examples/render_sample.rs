@@ -49,10 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let png = encode_png(&out)?;
     fs::write(&out_path, &png)?;
 
-    let non_white = out
-        .pixels()
-        .filter(|p| p.0 != [255, 255, 255])
-        .count();
+    let non_white = out.pixels().filter(|p| p.0 != [255, 255, 255]).count();
     println!("rendered: {}x{}", out.width(), out.height());
     println!("non_white_pixels: {non_white}");
     println!("output: {}", out_path.display());

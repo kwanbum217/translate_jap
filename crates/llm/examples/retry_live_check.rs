@@ -157,6 +157,7 @@ fn issue_kind(issue: &translate_jap_llm::ValidationIssue) -> String {
         V::EmptyTranslation(id) => format!("Empty({id})"),
         V::JapaneseRemains { id, .. } => format!("JapaneseRemains({id})"),
         V::ChineseMix { id, .. } => format!("ChineseMix({id})"),
+        V::LatinRemains { id, .. } => format!("LatinRemains({id})"),
         V::TooLong { id, .. } => format!("TooLong({id})"),
         V::RefusalOrExplanation { id, .. } => format!("Refusal({id})"),
     }

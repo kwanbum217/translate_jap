@@ -14,8 +14,9 @@ pub struct RenderRegion {
     /// Explicit font size in pixels. When set, rendering starts at this size
     /// and only shrinks if the text does not fit.
     pub font_size: Option<f32>,
-    /// Whether to render the text bold. Variable fonts use a heavier weight;
-    /// as a fallback the glyphs may be overdrawn with a 1px offset.
+    /// Whether to render the text bold. `None` means auto: short digit/symbol
+    /// only labels (e.g. `33`) are bold, all other text is normal weight.
+    /// Bold uses a heavier variable-font weight plus a 1px overdraw.
     pub bold: Option<bool>,
 }
 
@@ -36,6 +37,13 @@ pub struct RenderOptions {
     /// make room, and only shrinks below it (down to `min_font_size`) when the
     /// region cannot be grown enough.
     pub readable_min_font_size: f32,
+    /// Readability floor for small regions (tiny speech bubbles). Small regions
+    /// are grown further to reach this size; they only shrink below it when the
+    /// growth cap is reached.
+    pub small_readable_min_font_size: f32,
+    /// Maximum growth in pixels per side for a small region that needs room
+    /// for its text. Neighbours and the page edge still limit growth.
+    pub small_expand_max_px: f32,
     /// Maximum font size when auto-fitting.
     pub max_font_size: f32,
     /// Line height multiplier relative to font size.
@@ -56,6 +64,8 @@ impl Default for RenderOptions {
             default_font_size: 40.0,
             min_font_size: 10.0,
             readable_min_font_size: 13.0,
+            small_readable_min_font_size: 18.0,
+            small_expand_max_px: 32.0,
             max_font_size: 72.0,
             line_height_scale: 1.15,
             padding: 4.0,

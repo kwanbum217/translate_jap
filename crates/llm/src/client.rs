@@ -7,7 +7,9 @@ use translate_jap_core::config::normalize_ollama_url;
 use crate::prompt::{
     build_messages, build_partial_messages, build_rescue_messages, translation_json_schema,
 };
-use crate::validate::{offending_chars, translations_by_id, validate_partial};
+use crate::validate::{
+    offending_chars, offending_latin_words, translations_by_id, validate_partial,
+};
 use crate::{
     ChatMessage, ChatOptions, ChatResult, LlmError, LlmHealth, PageInput, TranslateOutcome,
     Translation, ValidationIssue,
@@ -26,10 +28,11 @@ pub const RETRY_TEMPERATURES: [f32; 2] = [0.1, 0.3];
 /// First attempt plus up to two corrective retries.
 pub const MAX_TRANSLATE_ATTEMPTS: u32 = 3;
 /// Temperatures for the single-id rescue calls made after the page attempts.
-pub const RESCUE_TEMPERATURES: [f32; 2] = [0.5, 0.7];
-/// Hard cap on rescue chat calls for one page (two per remaining id, but bounded
-/// so a page with many bad ids cannot explode the cost).
-pub const MAX_RESCUE_CALLS_PER_PAGE: usize = 8;
+/// Each remaining id gets one call per entry, in order (0.5, 0.7, 0.9).
+pub const RESCUE_TEMPERATURES: [f32; 3] = [0.5, 0.7, 0.9];
+/// Hard cap on rescue chat calls for one page (up to three per remaining id, but
+/// bounded so a page with many bad ids cannot explode the cost).
+pub const MAX_RESCUE_CALLS_PER_PAGE: usize = 12;
 pub const DEFAULT_TIMEOUT_SECS: u64 = 180;
 
 /// Runtime configuration for the Ollama client.
@@ -350,7 +353,7 @@ struct ChatResponseMessage {
 /// (invalid JSON, no id present), the retry falls back to a full-page corrective
 /// message. Returns `LlmError::Validation { attempts: 3, .. }` after the last
 /// failure. When problems remain after the third attempt, each remaining id is
-/// retried alone with a minimal prompt at temperatures 0.5 and 0.7 (capped),
+/// retried alone with a minimal prompt at temperatures 0.5, 0.7 and 0.9 (capped),
 /// and any success is merged; `attempts` still reports the page attempts only
 /// (rescue calls are internal). The returned translations follow the input id
 /// order exactly.
@@ -546,8 +549,8 @@ enum RescueOutcome {
 /// Retranslate every remaining id on its own with a minimal prompt.
 ///
 /// Runs only after all [`MAX_TRANSLATE_ATTEMPTS`] page attempts failed. Each id
-/// gets at most [`RESCUE_TEMPERATURES`].len() calls (temperature 0.5 then 0.7)
-/// and the page is capped at [`MAX_RESCUE_CALLS_PER_PAGE`] rescue calls. An
+/// gets at most [`RESCUE_TEMPERATURES`].len() calls (temperature 0.5, 0.7, then
+/// 0.9) and the page is capped at [`MAX_RESCUE_CALLS_PER_PAGE`] rescue calls. An
 /// answer is validated for its own id only and merged into `merged`; there is
 /// no partial success, so `Done` means every remaining id is now valid.
 async fn rescue_remaining(
@@ -679,6 +682,7 @@ fn issue_id(issue: &ValidationIssue) -> Option<i64> {
         | ValidationIssue::EmptyTranslation(id)
         | ValidationIssue::JapaneseRemains { id, .. }
         | ValidationIssue::ChineseMix { id, .. }
+        | ValidationIssue::LatinRemains { id, .. }
         | ValidationIssue::TooLong { id, .. }
         | ValidationIssue::RefusalOrExplanation { id, .. } => Some(*id),
     }
@@ -710,7 +714,7 @@ fn build_correction_message(issues: &[ValidationIssue]) -> String {
         s.push('\n');
     }
     s.push_str(
-        "모든 region id를 빠짐없이 한 번씩 포함한 {\"translations\":[{\"id\":0,\"ko\":\"...\"}]} 형식의 JSON 객체 하나만 출력하라.",
+        "번역문에 영문 단어(알파벳 4자 이상)·한자·가나를 남기지 마라. 모든 region id를 빠짐없이 한 번씩 포함한 {\"translations\":[{\"id\":0,\"ko\":\"...\"}]} 형식의 JSON 객체 하나만 출력하라.",
     );
     s
 }
@@ -723,6 +727,15 @@ fn offending_chars_hint(issue: &ValidationIssue) -> String {
     }
     let list: Vec<String> = chars.iter().map(|c| c.to_string()).collect();
     format!("(문제 문자: {})", list.join(", "))
+}
+
+/// `(문제 단어: exposed, kadar)` for a Latin-word issue, empty otherwise.
+fn latin_words_hint(issue: &ValidationIssue) -> String {
+    let words = offending_latin_words(issue);
+    if words.is_empty() {
+        return String::new();
+    }
+    format!("(문제 단어: {})", words.join(", "))
 }
 
 /// One line per issue: the id (or the failing form), the offending text, and the fix.
@@ -750,6 +763,10 @@ fn issue_fix_hint(issue: &ValidationIssue) -> String {
         ValidationIssue::ChineseMix { id, text } => format!(
             "id {id}: \"{text}\" 에 한자가 섞여 있다{}. 한자를 쓰지 말고 반드시 한국어 한글로만 번역하라.",
             offending_chars_hint(issue)
+        ),
+        ValidationIssue::LatinRemains { id, text } => format!(
+            "id {id}: \"{text}\" 에 영문 단어가 남아 있다{}. 영문 단어는 한국어 발음이나 한국어 표현으로 바꿔라.",
+            latin_words_hint(issue)
         ),
         ValidationIssue::TooLong { id, len } => {
             format!("id {id}: {len}자로 너무 길다. 원문 길이에 맞게 짧게 줄여라.")
@@ -849,6 +866,34 @@ mod tests {
             msg.contains("재사용하지 말"),
             "missing no-reuse instruction: {msg}"
         );
+    }
+
+    #[test]
+    fn correction_message_latin_remains_lists_words_and_forbids_english() {
+        let msg = build_correction_message(&[ValidationIssue::LatinRemains {
+            id: 20,
+            text: "색기를 드러내서 exposed 하세요".to_string(),
+        }]);
+        assert!(msg.contains("id 20"), "missing id: {msg}");
+        assert!(msg.contains("문제 단어: exposed"), "missing offending word: {msg}");
+        assert!(msg.contains("영문"), "missing english fix instruction: {msg}");
+        assert!(msg.contains("한국어"), "missing korean fix instruction: {msg}");
+    }
+
+    #[test]
+    fn issue_fix_hint_latin_remains_names_every_word() {
+        let hint = issue_fix_hint(&ValidationIssue::LatinRemains {
+            id: 4,
+            text: "kadar 하고 kadar".to_string(),
+        });
+        assert!(hint.contains("문제 단어: kadar, kadar"), "{hint}");
+    }
+
+    #[test]
+    fn rescue_budget_is_three_temperatures_and_twelve_calls_per_page() {
+        assert_eq!(RESCUE_TEMPERATURES.len(), 3);
+        assert_eq!(RESCUE_TEMPERATURES.get(2).copied(), Some(0.9));
+        assert_eq!(MAX_RESCUE_CALLS_PER_PAGE, 12);
     }
 
     #[test]

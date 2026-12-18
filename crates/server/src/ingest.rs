@@ -9,6 +9,7 @@ use std::cmp::Ordering;
 use std::io::Cursor;
 use std::path::{Component, Path, PathBuf};
 
+use translate_jap_core::hash::sha256_hex;
 use translate_jap_core::{AppConfig, Book};
 
 use crate::store::Store;
@@ -220,13 +221,72 @@ fn default_title(path: &Path) -> String {
         .unwrap_or_else(|| "Untitled".to_string())
 }
 
-/// Persist validated candidates as a new book.
+/// Identity of one page for reuse matching: content SHA-256 plus extension.
+/// The extension is part of the key because it is part of the stored file name.
+fn page_key(bytes: &[u8], ext: &str) -> String {
+    format!("{}.{}", sha256_hex(bytes), ext)
+}
+
+/// True when the stored page files of `book_id` match `incoming` exactly
+/// (same count, same order, same bytes and extension).
+fn stored_pages_match(config: &AppConfig, store: &Store, book_id: &str, incoming: &[String]) -> Result<bool> {
+    let pages = store.list_pages(book_id)?;
+    if pages.len() != incoming.len() {
+        return Ok(false);
+    }
+    for (page, want) in pages.iter().zip(incoming) {
+        let ext = Path::new(&page.image_path)
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let Ok(bytes) = std::fs::read(config.resolve_data_path(&page.image_path)) else {
+            return Ok(false);
+        };
+        if page_key(&bytes, &ext) != *want {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Find an existing book for the same `source_path` whose stored pages match
+/// `incoming` exactly. When several match, the one with the most rendered
+/// pages wins; ties keep the newest (list order).
+fn find_reusable_book(
+    config: &AppConfig,
+    store: &Store,
+    source_path: &str,
+    incoming: &[String],
+) -> Result<Option<Book>> {
+    let mut best: Option<Book> = None;
+    for book in store.list_books_by_source_path(source_path)? {
+        if book.page_count != incoming.len() {
+            continue;
+        }
+        if !stored_pages_match(config, store, &book.id, incoming)? {
+            continue;
+        }
+        let better = match &best {
+            None => true,
+            Some(b) => book.translated_count > b.translated_count,
+        };
+        if better {
+            best = Some(book);
+        }
+    }
+    Ok(best)
+}
+
+/// Persist validated candidates as a new book. With `reuse_existing`, an
+/// existing book with the same `source_path` and identical page bytes is
+/// returned unchanged instead (its pages, regions and render state are kept).
 fn persist(
     config: &AppConfig,
     store: &Store,
     mut candidates: Vec<Candidate>,
     title: Option<String>,
     source_path: Option<String>,
+    reuse_existing: bool,
 ) -> Result<Book> {
     candidates.sort_by(|a, b| natural_cmp(&a.name, &b.name));
     // Validate decodability up front so page indices have no holes.
@@ -241,6 +301,19 @@ fn persist(
     }
     if valid.is_empty() {
         return Err(Error::invalid("no valid page images found"));
+    }
+
+    if reuse_existing {
+        if let Some(src) = source_path.as_deref() {
+            let keys: Vec<String> = valid
+                .iter()
+                .map(|(cand, _, _)| page_key(&cand.bytes, &cand.ext))
+                .collect();
+            if let Some(existing) = find_reusable_book(config, store, src, &keys)? {
+                tracing::info!(book_id = %existing.id, "ingest: reusing book with identical input");
+                return Ok(existing);
+            }
+        }
     }
 
     let title = match title {
@@ -309,7 +382,7 @@ pub fn ingest_path(
             path.display()
         )));
     };
-    persist(config, store, candidates, title, source_path)
+    persist(config, store, candidates, title, source_path, true)
 }
 
 /// Ingest uploaded files (`(file name, bytes)` pairs from multipart).
@@ -351,7 +424,7 @@ pub fn ingest_upload(
     } else {
         None
     };
-    persist(config, store, candidates, title, source_path)
+    persist(config, store, candidates, title, source_path, false)
 }
 
 #[cfg(test)]
@@ -581,6 +654,179 @@ mod tests {
         // Natural order: 2.png (width 6) then 10.png (width 10)
         assert_eq!((pages[0].width, pages[0].height), (6, 6), "first page is 2.png");
         assert_eq!((pages[1].width, pages[1].height), (10, 10), "second page is 10.png");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn reuse_env(tag: &str) -> (PathBuf, AppConfig, Store) {
+        let base = temp_dir(tag);
+        let config = test_config(&base.join("data"));
+        config.ensure_dirs().unwrap();
+        let store = Store::open(&config.db_path()).unwrap();
+        (base, config, store)
+    }
+
+    fn png_rgb(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(w, h, image::Rgb(rgb));
+        let mut buf = Vec::new();
+        img.write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
+        buf
+    }
+
+    fn write_two_page_folder(src: &Path) {
+        std::fs::create_dir_all(src).unwrap();
+        std::fs::write(src.join("1.png"), png_rgb(8, 9, [10, 20, 30])).unwrap();
+        std::fs::write(src.join("2.png"), png_rgb(6, 7, [40, 50, 60])).unwrap();
+    }
+
+    #[test]
+    fn reingest_same_folder_reuses_book_without_duplicating_pages() {
+        let (base, config, store) = reuse_env("reuse-same");
+        let src = base.join("book");
+        write_two_page_folder(&src);
+        let first = ingest_path(&config, &store, &src, None).unwrap();
+        let second = ingest_path(&config, &store, &src, None).unwrap();
+        assert_eq!(second.id, first.id, "same input reuses the existing book");
+        assert_eq!(store.list_books().unwrap().len(), 1, "no second book row");
+        assert_eq!(second.page_count, 2);
+        let pages_dir = config.books_dir().join(&first.id).join("pages");
+        assert_eq!(
+            std::fs::read_dir(&pages_dir).unwrap().count(),
+            2,
+            "no duplicate page files"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn changed_page_bytes_create_new_book() {
+        let (base, config, store) = reuse_env("reuse-changed");
+        let src = base.join("book");
+        write_two_page_folder(&src);
+        let first = ingest_path(&config, &store, &src, None).unwrap();
+        // Same dimensions, different pixels: content change must be detected.
+        std::fs::write(src.join("1.png"), png_rgb(8, 9, [200, 0, 0])).unwrap();
+        let second = ingest_path(&config, &store, &src, None).unwrap();
+        assert_ne!(second.id, first.id, "changed page bytes -> new book");
+        assert_eq!(store.list_books().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn page_count_change_creates_new_book() {
+        let (base, config, store) = reuse_env("reuse-count");
+        let src = base.join("book");
+        write_two_page_folder(&src);
+        let first = ingest_path(&config, &store, &src, None).unwrap();
+        std::fs::write(src.join("3.png"), png_rgb(4, 4, [1, 1, 1])).unwrap();
+        let second = ingest_path(&config, &store, &src, None).unwrap();
+        assert_ne!(second.id, first.id);
+        assert_eq!(second.page_count, 3);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn different_source_path_with_same_content_creates_new_book() {
+        let (base, config, store) = reuse_env("reuse-path");
+        let src = base.join("book");
+        let copy = base.join("book-copy");
+        write_two_page_folder(&src);
+        write_two_page_folder(&copy);
+        let first = ingest_path(&config, &store, &src, None).unwrap();
+        let second = ingest_path(&config, &store, &copy, None).unwrap();
+        assert_ne!(second.id, first.id, "reuse is keyed on source_path");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reuse_preserves_existing_page_status_and_regions() {
+        use crate::store::NewRegion;
+        use translate_jap_core::{BBox, PageStatus, RegionClass};
+
+        let (base, config, store) = reuse_env("reuse-state");
+        let src = base.join("book");
+        write_two_page_folder(&src);
+        let first = ingest_path(&config, &store, &src, None).unwrap();
+        let pages = store.list_pages(&first.id).unwrap();
+        let page = &pages[0];
+        store
+            .update_page_status(&page.id, PageStatus::Rendered, None)
+            .unwrap();
+        let bbox = BBox { x1: 1.0, y1: 1.0, x2: 5.0, y2: 5.0 };
+        store
+            .upsert_regions(&page.id, &[NewRegion::new(0, bbox, RegionClass::Speech)])
+            .unwrap();
+
+        let second = ingest_path(&config, &store, &src, None).unwrap();
+        assert_eq!(second.id, first.id);
+        let after = store.get_page(&page.id).unwrap();
+        assert_eq!(after.status, PageStatus::Rendered, "status kept");
+        assert_eq!(store.list_regions(&page.id).unwrap().len(), 1, "regions kept");
+        assert_eq!(store.list_pages(&first.id).unwrap().len(), 2, "no page rows added");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reingest_zip_reuses_book() {
+        let (base, config, store) = reuse_env("reuse-zip");
+        let zip_path = base.join("chapter.cbz");
+        {
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            writer.start_file("1.png", opts).unwrap();
+            writer.write_all(&png_rgb(3, 3, [9, 9, 9])).unwrap();
+            writer.start_file("2.png", opts).unwrap();
+            writer.write_all(&png_rgb(5, 5, [8, 8, 8])).unwrap();
+            writer.finish().unwrap();
+        }
+        let first = ingest_path(&config, &store, &zip_path, None).unwrap();
+        let second = ingest_path(&config, &store, &zip_path, None).unwrap();
+        assert_eq!(second.id, first.id, "same zip bytes reuse the book");
+        assert_eq!(store.list_books().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reverting_content_reuses_the_matching_earlier_book() {
+        let (base, config, store) = reuse_env("reuse-revert");
+        let src = base.join("book");
+        write_two_page_folder(&src);
+        let original = ingest_path(&config, &store, &src, None).unwrap();
+        let original_page = store.list_pages(&original.id).unwrap()[0].id.clone();
+        std::fs::write(src.join("1.png"), png_rgb(8, 9, [200, 0, 0])).unwrap();
+        let changed = ingest_path(&config, &store, &src, None).unwrap();
+        assert_ne!(changed.id, original.id);
+        std::fs::write(src.join("1.png"), png_rgb(8, 9, [10, 20, 30])).unwrap();
+        let reverted = ingest_path(&config, &store, &src, None).unwrap();
+        assert_eq!(reverted.id, original.id, "matching earlier book is reused");
+        assert_eq!(store.list_pages(&original.id).unwrap()[0].id, original_page);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn duplicate_matching_books_prefer_most_rendered_over_newest() {
+        use translate_jap_core::PageStatus;
+
+        let (base, config, store) = reuse_env("reuse-prefer");
+        let src = base.join("book");
+        write_two_page_folder(&src);
+        let older = ingest_path(&config, &store, &src, None).unwrap();
+        store
+            .update_page_status(&store.list_pages(&older.id).unwrap()[0].id, PageStatus::Rendered, None)
+            .unwrap();
+        // A newer book with the same source_path and identical page files
+        // (no rendered pages yet): it must not win over the rendered one.
+        let newer = store
+            .create_book("newer", Some(src.display().to_string()))
+            .unwrap();
+        for (idx, page) in store.list_pages(&older.id).unwrap().iter().enumerate() {
+            store
+                .insert_page_parts(&newer.id, idx as i32, &page.image_path, page.width, page.height)
+                .unwrap();
+        }
+        let picked = ingest_path(&config, &store, &src, None).unwrap();
+        assert_eq!(picked.id, older.id, "rendered book beats newer pending duplicate");
         let _ = std::fs::remove_dir_all(&base);
     }
 

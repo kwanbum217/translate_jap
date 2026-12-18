@@ -14,6 +14,8 @@ pub enum ValidationIssue {
     ChineseMix { id: i64, text: String },
     TooLong { id: i64, len: usize },
     RefusalOrExplanation { id: i64, text: String },
+    /// An ASCII Latin word of 4+ letters left in the Korean text (`exposed`, `kadar`).
+    LatinRemains { id: i64, text: String },
 }
 
 impl std::fmt::Display for ValidationIssue {
@@ -35,6 +37,9 @@ impl std::fmt::Display for ValidationIssue {
             }
             ValidationIssue::RefusalOrExplanation { id, text } => {
                 write!(f, "refusal/explanation for id {id}: {text}")
+            }
+            ValidationIssue::LatinRemains { id, text } => {
+                write!(f, "latin remains in id {id}: {text}")
             }
         }
     }
@@ -204,6 +209,13 @@ pub(crate) fn validate_partial(
             });
             bad = true;
         }
+        if has_latin_remains(&ko) {
+            issues.push(ValidationIssue::LatinRemains {
+                id: *id,
+                text: ko.clone(),
+            });
+            bad = true;
+        }
         // 1 char => floor limit 80 when the JP text is unknown.
         let jp_for_limit = jp_by_id.get(id).map(String::as_str).unwrap_or(" ");
         if let Some(issue) = validate_length(*id, &ko, jp_for_limit) {
@@ -367,6 +379,37 @@ fn is_cjk_unified(c: char) -> bool {
 /// hanja words inside long Korean sentences through (review4 residuals).
 fn has_chinese_mix(s: &str) -> bool {
     s.chars().any(is_cjk_unified)
+}
+
+/// Shortest ASCII letter run that counts as a Latin word left in a translation.
+/// Shorter tokens (`OK`, `TV`, `A1`) are deliberate abbreviations and stay allowed.
+const LATIN_WORD_MIN_LEN: usize = 4;
+
+/// ASCII letter runs of at least [`LATIN_WORD_MIN_LEN`] letters, in order.
+///
+/// A word is a maximal run of ASCII letters: any other character (hangul, digit,
+/// space, punctuation, `-`, `'`, `/`, `.`) ends it. So `exposed.` and `(hehe)`
+/// give `exposed` and `hehe`, `well-known` gives `well` and `known`, `don't` gives
+/// nothing (`don` and `t` are short), and `A1B2` gives nothing. Case does not matter.
+fn latin_words(s: &str) -> Vec<&str> {
+    s.split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|w| w.len() >= LATIN_WORD_MIN_LEN)
+        .collect()
+}
+
+fn has_latin_remains(s: &str) -> bool {
+    !latin_words(s).is_empty()
+}
+
+/// The Latin words that triggered a [`ValidationIssue::LatinRemains`], in order with
+/// duplicates. Empty for every other issue.
+pub(crate) fn offending_latin_words(issue: &ValidationIssue) -> Vec<String> {
+    match issue {
+        ValidationIssue::LatinRemains { text, .. } => {
+            latin_words(text).into_iter().map(str::to_string).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn is_refusal_or_explanation(s: &str) -> bool {
@@ -705,5 +748,143 @@ mod tests {
         assert_eq!(got.get(&2).map(String::as_str), Some("둘"), "duplicates keep the first");
         assert!(translations_by_id("not json").is_empty());
         assert!(translations_by_id("").is_empty());
+    }
+
+    fn latin_issues_for(ko: &str) -> Vec<ValidationIssue> {
+        let content = serde_json::json!({"translations": [{"id": 0, "ko": ko}]}).to_string();
+        match validate_response(&content, &[0]) {
+            Ok(_) => Vec::new(),
+            Err(issues) => issues,
+        }
+    }
+
+    fn has_latin_issue(issues: &[ValidationIssue]) -> bool {
+        issues
+            .iter()
+            .any(|i| matches!(i, ValidationIssue::LatinRemains { .. }))
+    }
+
+    #[test]
+    fn latin_remains_rejects_ascii_words_of_four_or_more_letters() {
+        for ko in [
+            "색기를 드러내서 exposed 하세요",
+            "키토 씨가 kadar 해",
+            "우리 together 가자",
+            "효과 effect 발동",
+            "hehe",
+            "pampetly",
+            "(hehe)",
+            "exposed.",
+            "ABCD",
+            "Korean한글exposed",
+        ] {
+            let issues = latin_issues_for(ko);
+            assert!(
+                has_latin_issue(&issues),
+                "expected LatinRemains for {ko:?}, got {issues:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn latin_remains_allows_short_tokens_digits_symbols_and_hangul() {
+        for ko in [
+            "좋아 OK!",
+            "A1 확인",
+            "TV 앞에서",
+            "33번째",
+            "좋아♪",
+            "♡ 그래 ♡",
+            "안녕, 좋은 아침이야!!",
+            "A1B2 abc1d",
+            "don't 그래",
+            "ABC 3D",
+        ] {
+            let issues = latin_issues_for(ko);
+            assert!(
+                !has_latin_issue(&issues),
+                "unexpected LatinRemains for {ko:?}: {issues:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn latin_remains_text_is_the_full_translation() {
+        let ko = "색기를 드러내서 exposed 하세요";
+        let issues = latin_issues_for(ko);
+        assert!(
+            issues.iter().any(|i| matches!(
+                i,
+                ValidationIssue::LatinRemains { id: 0, text } if text == ko
+            )),
+            "{issues:?}"
+        );
+    }
+
+    #[test]
+    fn latin_remains_hyphen_and_url_parts_are_checked_separately() {
+        // 하이픈으로 나뉜 조각 각각을 단어로 본다: well, known 모두 4자 이상이라 거부.
+        assert!(has_latin_issue(&latin_issues_for("well-known 사이")));
+        // 조각이 3자 이하면 허용.
+        assert!(!has_latin_issue(&latin_issues_for("A-B 사이")));
+        // URL 의 "http" 조각(4자)은 거부.
+        assert!(has_latin_issue(&latin_issues_for("http://kr.example 링크")));
+    }
+
+    #[test]
+    fn latin_remains_display_names_id_and_text() {
+        let s = ValidationIssue::LatinRemains {
+            id: 20,
+            text: "exposed".to_string(),
+        }
+        .to_string();
+        assert_eq!(s, "latin remains in id 20: exposed");
+    }
+
+    #[test]
+    fn offending_latin_words_lists_each_word_in_order_with_duplicates() {
+        let issue = ValidationIssue::LatinRemains {
+            id: 4,
+            text: "exposed 하고 kadar, exposed!".to_string(),
+        };
+        assert_eq!(
+            offending_latin_words(&issue),
+            vec!["exposed".to_string(), "kadar".to_string(), "exposed".to_string()]
+        );
+    }
+
+    #[test]
+    fn offending_latin_words_empty_for_short_tokens_and_other_issues() {
+        let short = ValidationIssue::LatinRemains {
+            id: 0,
+            text: "OK A1 TV 33".to_string(),
+        };
+        assert!(offending_latin_words(&short).is_empty());
+        let chinese = ValidationIssue::ChineseMix {
+            id: 0,
+            text: "你好 exposed".to_string(),
+        };
+        assert!(offending_latin_words(&chinese).is_empty());
+    }
+
+    #[test]
+    fn offending_chars_is_empty_for_latin_remains() {
+        let issue = ValidationIssue::LatinRemains {
+            id: 0,
+            text: "exposed".to_string(),
+        };
+        assert!(offending_chars(&issue).is_empty());
+    }
+
+    #[test]
+    fn validate_partial_keeps_latin_id_out_of_accepted() {
+        let content = r#"{"translations":[{"id":0,"ko":"좋아"},{"id":1,"ko":"together 가자"}]}"#;
+        let v = validate_partial(content, &[0, 1], &std::collections::BTreeMap::new(), true);
+        assert!(v.accepted.contains_key(&0));
+        assert!(!v.accepted.contains_key(&1));
+        assert!(v
+            .issues
+            .iter()
+            .any(|i| matches!(i, ValidationIssue::LatinRemains { id: 1, .. })));
     }
 }

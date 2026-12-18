@@ -16,7 +16,7 @@ pub use validate::{validate_response, validate_response_for_input, ValidationIss
 use serde::{Deserialize, Serialize};
 
 /// Prompt/schema version used in cache keys.
-pub const PROMPT_VERSION: &str = "v2";
+pub const PROMPT_VERSION: &str = "v3";
 
 /// Chat message sent to Ollama.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
