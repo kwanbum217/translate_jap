@@ -38,7 +38,7 @@ TDD 원칙(`docs/guides/TDD.md`)에 따라 **CONTRACT/PLAN 요구사항별 테�
 | URL 정규화 / processor 파싱 | `client::tests::normalize_url`, `client::tests::derive_processor_pct` | ✅ |
 | 실제 Ollama 라이브 번역(3개 대사, `think:false`, 재시도 없음/attempts=1) | `contract_tests::live_translate_short_lines` (`--ignored`) — 실행 결과: `안녕!` / `도망쳐!` / `두근두근`, 81.5s | 🔵 통과 |
 
-## 3. ml (`translate-jap-ml`) — Builder-ML ✅ (CoreML EP 수정 + 리뷰 P2/P3 정리 완료, 커밋은 사람 승인 대기)
+## 3. ml (`translate-jap-ml`) — Builder-ML ✅ (CoreML EP 수정 + 리뷰 P2/P3 정리 완료, 사용자 승인 커밋 `86d0c7e`)
 
 | 요구사항 | 테스트 | 상태 |
 |---|---|---|

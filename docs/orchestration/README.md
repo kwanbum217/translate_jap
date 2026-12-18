@@ -106,4 +106,5 @@
   - 10페이지 품질(`--force`): OCR 정상 검출 19개 CER **0.000**(편집거리 0/192자) — 단 detector가 긴 세로 말뭉치 2건을 병합하고 표지 일러스트를 가짜검출(중복 1.5%). 번역 평균 적합성 **3.9/5**, 유창성 **3.85/5**(표본 20), 자동 검증 위반 0건. 페이지 8은 LLM 검증 실패로 번역 누락.
   - 36페이지 속도(`--force`): **성공 26 / 실패 10**(모두 `translation validation failed after 2 attempt(s)`, JapaneseRemains/ChineseMix/InvalidJson), P50 **56,263 ms**, P95 **115,305 ms**, 총 23.73분, 피크 RSS 1.94GiB/footprint 3.29GiB. **인페인팅이 약 70% 병목**.
   - 한계: 시각적 렌더 검열(잘림/겹침/인페인팅 흔적) 미수행, 서버 SSE 스모크 미실행, 단일 평가자.
-- ▶️ `36-reviewer-translation-engine-spike` 시작: `worker_start.py`로 시작 — Reviewer-EngineSpike(무료 번역엔진 TranslateGemma 4B/12B·Qwen3 8B 단독 vs LLM 단독 vs 하이브리드 비교, 탐색 등급).
+- 2026-12-18: **`crates/ml` 사용자 승인 커밋·푸시** — `86d0c7e feat(ml): implement local ML pipeline with CPU-default execution provider` (`Human-Approved: user 2026-12-18`). 핵심 등급 절차(빌더 TDD → Reviewer-CodeML 코드/E2E 리뷰 → P2/P3 정리 → 코디네이터 검증 50/182 passed → 사용자 승인) 완료.
+- ▶️ `36-reviewer-translation-engine-spike` 시작: `worker_start.py`로 시작 — Reviewer-EngineSpike `ctx_c10514658d92`(nemotron-3.5-super-vl:free, 탐색 등급): 무료 번역엔진 TranslateGemma 4B/12B·Qwen3 8B 단독 vs LLM 단독 vs 하이브리드 비교.
