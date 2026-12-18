@@ -6,10 +6,10 @@
 
 ## 워커 모델 배정 우선순위 (현행, 2026-12-18 사용자 지시)
 
-1. **Claude CLI 우선** (Claude 주간 토큰 잔여 1% 소진까지): `orca orchestration worker-start ... --agent claude --model claude-haiku-5-5 --effort medium` → 한도/토큰 소진 임박 시 `--effort low`.
-   - pi CLI/provider 경유 Claude 모델이 아니라 **Claude CLI(`--agent claude`)** 의 모델 ID(`orca agent models --agent claude`의 `claude-haiku-5-5`)를 쓴다.
-2. **Claude 주간 토큰 소진 후**: OpenRouter 무료 모델로 교체 — `--agent pi --model openrouter/recursive/flint-v1.1:free` 또는 `openrouter/nvidia/nemotron-3.5-super-vl:free` 등. 딥시크 무료 모델 금지.
-3. 이미 실행 중인 워커(36~39)는 기존 배정 유지, 신규·재시도·후속 워커부터 위 우선순위를 적용한다.
+1. **Codex CLI `gpt-6-luna` 우선 (2026-12-18 사용자 지시 갱신, Claude Haiku 제외)**: `orca orchestration worker-start ... --agent codex --model gpt-6-luna --effort medium`.
+   - 모델 ID는 `orca agent models --agent codex`의 `gpt-6-luna`(default effort high, 여기서는 medium 사용).
+2. **대체**: Codex 한도/장애 시 OpenRouter 무료 모델(`--agent pi --model openrouter/recursive/flint-v1.1:free` 등). 딥시크 무료 모델 금지. **Claude Haiku는 사용하지 않는다.**
+3. 신규·재시도·후속 워커 모두 위 우선순위를 적용한다.
 
 ## 워커 로스터 (초기 계획)
 
@@ -84,6 +84,7 @@
   - [`scripts/orca_metrics.py`](../../scripts/orca_metrics.py): Orca inbox JSON 타임라인/응답 지연/붙여넣기용 지표 행 출력(stdlib only).
   - `AGENTS.md` 9장에 등급·지표·섀도·공용 정책 규칙 추가, `specs/00-spec-template.md`에 `Change tier` + 지표 기록 항목 추가, `docs/README.md` 인덱스 등록.
   - 검토 결론: 지표·등급·공용 정책 파일은 이 규모에서 비용 대비 효과가 큼(단, 지표 기록은 1행으로 제한). 섀도 모드는 eval 세트가 실제 결함 사례로 채워져 있을 때만 이득 — 현재 E1~E7로 시작 가능하나 전면 자동 승인은 아직 이르다. 반복 지시는 이미 AGENTS/TDD_DISPATCH/템플릿/worker-mode 훅으로 이동됨.
+- 2026-12-18: **웨이브 8 품질 10× 병렬 디스패치** (모두 Codex CLI `gpt-6-luna` effort medium; Claude Haiku 제외 정책 반영): 62 Builder-Render-Bubble(`ctx_d4c707c97b1a`, spec 62) — 말풍선 인식 레이아웃·페이지 비례 최소 글자; 63 Builder-Pipeline-Quality(`ctx_b9b75e5bd9e6`, spec 63) — 원문 보존 스킵(숫자/기호-only)·동일 번역 bbox 원본 복원·마스크 pad 축소; 64 Builder-Inpaint-Quality(`ctx_2d4d5ecfed01`, spec 64) — coarse 결과 주변색 이탈 클러스터만 선택적 windowed 보정; 65 Builder-LLM-Glossary(`ctx_d038cb5902c9`, spec 65) — 한국어 타이포 정규화·NumberMismatch·GlossaryMismatch·PROMPT_VERSION v4; 66 Reviewer-Quality-Baseline(`ctx_f5d34aa3bccb`, spec 66) — 웨이브 8 전 60영역 블라인드+자동 결함 베이스라인 하네스. 속도 홀드 게이트(웜 4.8s/콜드 +5%) 공통 적용.
 - 2026-12-18: **61 Reviewer-E2E-Opt6 완료(웨이브 7 최종)**: `ctx_5c76c3b938f3` (Claude Haiku 5.5 medium, HEAD 5330064/제품 코드 b149cc4). **콜드 212.92s(6.69×), 36/36·실패 0·exit 0** (검증경고 25·rescue 7 성공; review5 p14 실패 해소). **웜1 4.88s(291.8×), 웜2 4.80s(296.6×)** — book_id 동일(`ba3b69e8`), 36/36 fast path(cache_hit_translate=true, total 0~1ms), 출력이 콜드와 sha 동일. 한자 0 유지, **라틴 4자+ 잔존 15→0**, p1 0px·p3 0px 유지, p33 굵기 회복(원형 서체는 부분), p20 halo 8.6px·흰 패치 잔존, p26 소형 가독성 부분. 테스트 **377 passed/0 failed/2 ignored**. 잔여: 콜드 50× 미달(35B LLM 직렬), 체감 품질 부분 3건(p20 흰 패치/p26 소형 글자/p33 원형 서체), 단일 콜드 표본. 산출물 `docs/reviews/optimization-e2e-review6.md`, `docs/qa/optimization-e2e-data6.md`, `docs/qa/opt-e2e6-*.png`.
 - 2026-12-18: **웨이브 7 코드 커밋·푸시 `b149cc4`** (`Human-Approved: user 2026-12-18 (목표 달성 지시)`): ingest book 재사용, LatinRemains·rescue×3·PROMPT_VERSION v3, 소형 글자 18px/32px 확장·숫자 bold. **61 Reviewer-E2E-Opt6 디스패치**: `ctx_5c76c3b938f3` (Claude Haiku 5.5 medium, spec 61) — 콜드 + 동일 data dir 웜 2회(book_id 동일·fast path 적용·수 초대 웜 검증), Latin/한자 잔존 0, p3/p20/p26/p33 픽셀·육안, 50배 최종 판정.
 - 2026-12-18: **59 Builder-LLM-Rescue2 완료**: `ctx_a6301e0c3772` (Claude Haiku 5.5 medium). `LatinRemains`(ASCII 4자+ 단어; 하이픈/구두점 분리 run) 추가, rescue temp `[0.5,0.7,0.9]`·id당 3회·페이지 상한 12, `PROMPT_VERSION v3`. Red: rescue mock 5 + lib 3 + 컴파일 오류(E0599 9/E0425 3) → Green **llm lib 88 + mock 31 = 119 passed/1 ignored**. 라이브: p14 2회 모두 OK(attempts 3, 22.5s/7.0s), 라틴 잔존 페이지 idx 3,5,18,20,24,26 **6/6 OK**(합계 ~44s). CONTRACT/AGENTS 갱신.
