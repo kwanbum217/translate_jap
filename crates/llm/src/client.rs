@@ -4,8 +4,10 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 use translate_jap_core::config::normalize_ollama_url;
 
-use crate::prompt::{build_messages, build_partial_messages, translation_json_schema};
-use crate::validate::{offending_chars, validate_partial};
+use crate::prompt::{
+    build_messages, build_partial_messages, build_rescue_messages, translation_json_schema,
+};
+use crate::validate::{offending_chars, translations_by_id, validate_partial};
 use crate::{
     ChatMessage, ChatOptions, ChatResult, LlmError, LlmHealth, PageInput, TranslateOutcome,
     Translation, ValidationIssue,
@@ -23,6 +25,11 @@ pub const DEFAULT_NUM_PREDICT: u32 = 4096;
 pub const RETRY_TEMPERATURES: [f32; 2] = [0.1, 0.3];
 /// First attempt plus up to two corrective retries.
 pub const MAX_TRANSLATE_ATTEMPTS: u32 = 3;
+/// Temperatures for the single-id rescue calls made after the page attempts.
+pub const RESCUE_TEMPERATURES: [f32; 2] = [0.5, 0.7];
+/// Hard cap on rescue chat calls for one page (two per remaining id, but bounded
+/// so a page with many bad ids cannot explode the cost).
+pub const MAX_RESCUE_CALLS_PER_PAGE: usize = 8;
 pub const DEFAULT_TIMEOUT_SECS: u64 = 180;
 
 /// Runtime configuration for the Ollama client.
@@ -342,7 +349,11 @@ struct ChatResponseMessage {
 /// merged into the kept ones. When the first answer has no usable translation
 /// (invalid JSON, no id present), the retry falls back to a full-page corrective
 /// message. Returns `LlmError::Validation { attempts: 3, .. }` after the last
-/// failure. The returned translations follow the input id order exactly.
+/// failure. When problems remain after the third attempt, each remaining id is
+/// retried alone with a minimal prompt at temperatures 0.5 and 0.7 (capped),
+/// and any success is merged; `attempts` still reports the page attempts only
+/// (rescue calls are internal). The returned translations follow the input id
+/// order exactly.
 pub async fn translate_page(
     client: &OllamaClient,
     input: &PageInput,
@@ -359,6 +370,11 @@ pub async fn translate_page(
     let mut full_messages = build_messages(input);
     let mut partial: Option<PartialRetry> = None;
     let mut merged: std::collections::BTreeMap<i64, String> = std::collections::BTreeMap::new();
+    // Every rejected answer per id across the page attempts, so a rescue prompt
+    // can show the model what not to repeat even when the last answer omitted
+    // the id entirely.
+    let mut rejected: std::collections::BTreeMap<i64, Vec<String>> =
+        std::collections::BTreeMap::new();
 
     let mut attempt: u32 = 0;
     loop {
@@ -378,6 +394,9 @@ pub async fn translate_page(
         };
         let result = client.chat(&messages, format.clone(), &opts).await?;
         let raw = result.content.clone();
+        for (id, ko) in translations_by_id(&raw) {
+            push_unique(rejected.entry(id).or_default(), ko);
+        }
 
         let (requested, report_unexpected): (&[i64], bool) = match &partial {
             Some(p) => (&p.ids, false),
@@ -418,11 +437,18 @@ pub async fn translate_page(
                 issues = ?validation.issues,
                 "translation validation failed after retries"
             );
-            return Err(LlmError::Validation {
-                attempts: attempt,
-                issues: validation.issues,
-                raw,
-            });
+            return rescue_after_failure(
+                client,
+                input,
+                &jp_by_id,
+                &mut merged,
+                &remaining,
+                &validation.issues,
+                &raw,
+                &rejected,
+                num_predict,
+            )
+            .await;
         }
         warn!(
             attempt,
@@ -443,6 +469,209 @@ pub async fn translate_page(
                 messages: build_partial_messages(input, &remaining, &problem_lines),
             });
         }
+    }
+}
+
+/// Give the ids still invalid after the page attempts one last chance and
+/// convert the rescue result into the page outcome.
+async fn rescue_after_failure(
+    client: &OllamaClient,
+    input: &PageInput,
+    jp_by_id: &std::collections::BTreeMap<i64, String>,
+    merged: &mut std::collections::BTreeMap<i64, String>,
+    remaining: &[i64],
+    page_issues: &[ValidationIssue],
+    page_raw: &str,
+    rejected: &std::collections::BTreeMap<i64, Vec<String>>,
+    num_predict: u32,
+) -> Result<TranslateOutcome, LlmError> {
+    match rescue_remaining(
+        client,
+        input,
+        jp_by_id,
+        merged,
+        remaining,
+        page_issues,
+        page_raw,
+        rejected,
+        num_predict,
+    )
+    .await?
+    {
+        RescueOutcome::Done(done) => {
+            let translations: Vec<Translation> = input
+                .regions
+                .iter()
+                .filter_map(|r| {
+                    merged.get(&r.id).map(|ko| Translation {
+                        id: r.id,
+                        ko: ko.clone(),
+                    })
+                })
+                .collect();
+            Ok(TranslateOutcome {
+                translations,
+                attempts: MAX_TRANSLATE_ATTEMPTS,
+                raw: done.raw,
+                usage: done.usage,
+            })
+        }
+        RescueOutcome::Failed(failure) => Err(LlmError::Validation {
+            attempts: MAX_TRANSLATE_ATTEMPTS,
+            issues: failure.issues,
+            raw: failure.raw,
+        }),
+    }
+}
+
+/// Successful rescue pass: the last raw answer and its usage.
+struct RescueResult {
+    raw: String,
+    usage: Option<ChatResult>,
+}
+
+/// Rescue failure: the issues still open for the ids that remain invalid and the
+/// last raw answer.
+struct RescueFailure {
+    issues: Vec<ValidationIssue>,
+    raw: String,
+}
+
+/// Result of the rescue pass: all remaining ids recovered, or still invalid.
+enum RescueOutcome {
+    Done(RescueResult),
+    Failed(RescueFailure),
+}
+
+/// Retranslate every remaining id on its own with a minimal prompt.
+///
+/// Runs only after all [`MAX_TRANSLATE_ATTEMPTS`] page attempts failed. Each id
+/// gets at most [`RESCUE_TEMPERATURES`].len() calls (temperature 0.5 then 0.7)
+/// and the page is capped at [`MAX_RESCUE_CALLS_PER_PAGE`] rescue calls. An
+/// answer is validated for its own id only and merged into `merged`; there is
+/// no partial success, so `Done` means every remaining id is now valid.
+async fn rescue_remaining(
+    client: &OllamaClient,
+    input: &PageInput,
+    jp_by_id: &std::collections::BTreeMap<i64, String>,
+    merged: &mut std::collections::BTreeMap<i64, String>,
+    remaining: &[i64],
+    page_issues: &[ValidationIssue],
+    page_raw: &str,
+    rejected: &std::collections::BTreeMap<i64, Vec<String>>,
+    num_predict: u32,
+) -> Result<RescueOutcome, LlmError> {
+    let mut calls = 0usize;
+    let mut issues: Vec<ValidationIssue> = Vec::new();
+    let mut prior: std::collections::BTreeMap<i64, Vec<String>> = rejected.clone();
+    let mut last_raw = page_raw.to_string();
+    let mut last_usage: Option<ChatResult> = None;
+
+    for id in remaining {
+        let mut rescued = false;
+        for (retry, temperature) in RESCUE_TEMPERATURES.iter().enumerate() {
+            if calls >= MAX_RESCUE_CALLS_PER_PAGE {
+                break;
+            }
+            let problem_lines: Vec<String> = page_issues
+                .iter()
+                .filter(|issue| issue_id(issue) == Some(*id))
+                .map(issue_fix_hint)
+                .collect();
+            let messages = build_rescue_messages(
+                input,
+                *id,
+                prior.get(id).map(Vec::as_slice).unwrap_or(&[]),
+                &problem_lines,
+                retry as u32 + 1,
+            );
+            let opts = ChatOptions {
+                temperature: *temperature,
+                num_predict,
+            };
+            calls += 1;
+            let result = client
+                .chat(&messages, Some(translation_json_schema()), &opts)
+                .await?;
+            last_raw = result.content.clone();
+            let validation = validate_partial(&last_raw, &[*id], jp_by_id, false);
+            if let Some(ko) = validation.accepted.get(id) {
+                merged.insert(*id, ko.clone());
+                last_usage = Some(result);
+                rescued = true;
+                break;
+            }
+            issues.extend(validation.issues);
+            if let Some(ko) = translations_by_id(&last_raw).get(id) {
+                push_unique(prior.entry(*id).or_default(), ko.clone());
+            }
+            last_usage = Some(result);
+        }
+        if !rescued && !issues.iter().any(|issue| issue_id(issue) == Some(*id)) {
+            issues.push(ValidationIssue::MissingId(*id));
+        }
+    }
+
+    let still_remaining: Vec<i64> = remaining
+        .iter()
+        .copied()
+        .filter(|id| !merged.contains_key(id))
+        .collect();
+    if still_remaining.is_empty() {
+        return Ok(RescueOutcome::Done(RescueResult {
+            raw: last_raw,
+            usage: last_usage,
+        }));
+    }
+
+    let mut final_issues: Vec<ValidationIssue> = Vec::new();
+    for id in &still_remaining {
+        for issue in issues.iter().filter(|issue| issue_id(issue) == Some(*id)) {
+            push_issue_unique(&mut final_issues, issue.clone());
+        }
+        if !final_issues.iter().any(|issue| issue_id(issue) == Some(*id)) {
+            final_issues.push(ValidationIssue::MissingId(*id));
+        }
+    }
+    Ok(RescueOutcome::Failed(RescueFailure {
+        issues: final_issues,
+        raw: last_raw,
+    }))
+}
+
+/// Append `value` unless an equal string is already listed.
+fn push_unique(items: &mut Vec<String>, value: String) {
+    if !items.contains(&value) {
+        items.push(value);
+    }
+}
+
+/// Append `issue` unless the same kind of issue for the same id is already listed.
+/// Rescue can produce the same kind several times with different text; one entry
+/// per id and kind keeps the error readable.
+fn push_issue_unique(items: &mut Vec<ValidationIssue>, issue: ValidationIssue) {
+    let id = issue_id(&issue);
+    let kind = std::mem::discriminant(&issue);
+    if !items
+        .iter()
+        .any(|existing| issue_id(existing) == id && std::mem::discriminant(existing) == kind)
+    {
+        items.push(issue);
+    }
+}
+
+/// The region id an issue refers to, or `None` for whole-response issues.
+fn issue_id(issue: &ValidationIssue) -> Option<i64> {
+    match issue {
+        ValidationIssue::InvalidJson(_) => None,
+        ValidationIssue::MissingId(id)
+        | ValidationIssue::UnexpectedId(id)
+        | ValidationIssue::DuplicateId(id)
+        | ValidationIssue::EmptyTranslation(id)
+        | ValidationIssue::JapaneseRemains { id, .. }
+        | ValidationIssue::ChineseMix { id, .. }
+        | ValidationIssue::TooLong { id, .. }
+        | ValidationIssue::RefusalOrExplanation { id, .. } => Some(*id),
     }
 }
 

@@ -744,6 +744,65 @@ impl PageEngine {
         let page = store.get_page(page_id)?;
         let book_id = page.book_id.clone();
 
+        // 0. Completed-page fast path: a page that is already rendered and
+        // whose render cache still matches its regions + font needs no work at
+        // all. Skipping it before the decode is what makes a warm rerun cheap;
+        // `--force`, region edits, deleted outputs and failed pages fall
+        // through to the normal pipeline below.
+        if let Some(regions) = self.completed_page_fast_path(&page, opts).await? {
+            let ms = elapsed_ms(total_start);
+            timings.total_ms = ms;
+            // Keep the per-page event sequence SSE consumers already see on a
+            // normal run; the stages are reported as instant cache hits.
+            let translated = regions
+                .iter()
+                .filter(|r| {
+                    r.jp.as_deref()
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false)
+                })
+                .count();
+            emit(
+                events,
+                JobEvent::PageOcr {
+                    page: page.idx,
+                    page_id: page_id.to_string(),
+                    regions: regions.len(),
+                    ms: 0,
+                },
+            );
+            emit(
+                events,
+                JobEvent::PageTranslated {
+                    page: page.idx,
+                    page_id: page_id.to_string(),
+                    regions: translated,
+                    cache_hit: true,
+                    ms: 0,
+                },
+            );
+            emit(
+                events,
+                JobEvent::PageRendered {
+                    page: page.idx,
+                    page_id: page_id.to_string(),
+                    ms,
+                },
+            );
+            tracing::info!(
+                page_id = %page_id,
+                page_idx = page.idx,
+                total_ms = ms,
+                "page already rendered; fast path"
+            );
+            return Ok(PageOutcome {
+                page_id: page_id.to_string(),
+                regions,
+                timings,
+                cache_hit_translate: true,
+            });
+        }
+
         // 1. Decode.
         let decode_start = Instant::now();
         let bytes = tokio::fs::read(cfg.resolve_data_path(&page.image_path)).await?;
@@ -924,6 +983,44 @@ impl PageEngine {
             timings,
             cache_hit_translate: cache_hit,
         })
+    }
+
+    /// Reuse a finished page.
+    ///
+    /// Returns the stored regions when the page is `Rendered`, `--force` is
+    /// off, its original and both output files exist and the render cache
+    /// entry for the current regions + font still points at the stored
+    /// translated webp. Anything else returns `None` so the normal pipeline
+    /// (re)computes the page. The page row is never modified here.
+    async fn completed_page_fast_path(
+        &self,
+        page: &Page,
+        opts: &PageOptions,
+    ) -> Result<Option<Vec<Region>>> {
+        if opts.force || page.status != PageStatus::Rendered {
+            return Ok(None);
+        }
+        let cfg = self.config();
+        let store = self.store();
+        let (Some(translated_rel), Some(thumb_rel)) =
+            (page.translated_path.as_deref(), page.thumb_path.as_deref())
+        else {
+            return Ok(None);
+        };
+        for rel in [page.image_path.as_str(), translated_rel, thumb_rel] {
+            if tokio::fs::metadata(cfg.resolve_data_path(rel))
+                .await
+                .is_err()
+            {
+                return Ok(None);
+            }
+        }
+        let regions = store.list_regions(&page.id)?;
+        let key = render_cache_key_for(&page.id, &regions, &cfg.font_path);
+        match store.cache_get(&key)? {
+            Some(cached) if cached == translated_rel => Ok(Some(regions)),
+            _ => Ok(None),
+        }
     }
 
     /// Detector output (grouped regions + dilated mask), from cache when possible.
@@ -2987,6 +3084,406 @@ mod tests {
             !clean_cache_path(&cfg, &sha, &mask).is_file(),
             "the symbol-only region must not widen the clean mask"
         );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    // ---- completed-page fast path ----
+
+    /// Insert a page whose original file exists but is deliberately not a
+    /// decodable image: only a path that never decodes it can succeed.
+    fn seed_fast_path_page(
+        store: &Store,
+        cfg: &AppConfig,
+        book_id: &str,
+        idx: i32,
+        regions: &[(&str, &str)],
+    ) -> Page {
+        let rel = format!("books/{book_id}/pages/{idx:03}.png");
+        let abs = cfg.resolve_data_path(&rel);
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        std::fs::write(&abs, b"not a decodable image").unwrap();
+        let page = store.insert_page_parts(book_id, idx, &rel, 40, 40).unwrap();
+        let new_regions: Vec<NewRegion> = regions
+            .iter()
+            .enumerate()
+            .map(|(i, (jp, ko))| {
+                let mut nr = NewRegion::new(
+                    i as i32,
+                    BBox::new(2.0, 2.0, 20.0, 20.0),
+                    RegionClass::Speech,
+                );
+                nr.jp = Some((*jp).to_string());
+                nr.ko = Some((*ko).to_string());
+                nr
+            })
+            .collect();
+        if !new_regions.is_empty() {
+            store.upsert_regions(&page.id, &new_regions).unwrap();
+        }
+        page
+    }
+
+    /// Leave `page` as a finished run would: output files on disk, rendered
+    /// status/paths in the DB and the render cache entry for its regions.
+    fn seed_rendered_outputs(store: &Store, cfg: &AppConfig, page: &Page) -> (String, String) {
+        let regions = store.list_regions(&page.id).unwrap();
+        let translated_rel = format!("books/{}/translated/{:03}.webp", page.book_id, page.idx);
+        let thumb_rel = format!("books/{}/thumbs/{:03}.webp", page.book_id, page.idx);
+        for rel in [&translated_rel, &thumb_rel] {
+            let abs = cfg.resolve_data_path(rel);
+            std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+            std::fs::write(&abs, b"webp-bytes").unwrap();
+        }
+        store
+            .update_page_rendered(&page.id, &translated_rel, &thumb_rel)
+            .unwrap();
+        store
+            .cache_put(
+                &render_cache_key_for(&page.id, &regions, &cfg.font_path),
+                &translated_rel,
+            )
+            .unwrap();
+        (translated_rel, thumb_rel)
+    }
+
+    #[tokio::test]
+    async fn process_page_fast_path_reuses_rendered_page_without_models() {
+        // The deferred engine has no detector/OCR/LaMa and the original file is
+        // not decodable, so a successful call proves no stage ran at all.
+        let (engine, store, cfg) = deferred_engine("fastpath");
+        let book = store.create_book("Fast Path", None).unwrap();
+        let page = seed_fast_path_page(&store, &cfg, &book.id, 0, &[("こんにちは", "안녕하세요")]);
+        let (translated_rel, thumb_rel) = seed_rendered_outputs(&store, &cfg, &page);
+        assert!(cfg.resolve_data_path(&translated_rel).is_file());
+        assert!(cfg.resolve_data_path(&thumb_rel).is_file());
+        let rendered = store.get_page(&page.id).unwrap();
+        let (tx, mut rx) = broadcast::channel::<JobEvent>(64);
+
+        let outcome = engine
+            .process_page_with_events(
+                &page.id,
+                &PageOptions::default(),
+                &CancellationToken::new(),
+                Some(&tx),
+            )
+            .await
+            .expect("fast path must succeed without any model");
+
+        assert_eq!(
+            store.get_page(&page.id).unwrap(),
+            rendered,
+            "fast path must not touch the page row"
+        );
+        assert_eq!(
+            outcome.regions,
+            store.list_regions(&page.id).unwrap(),
+            "outcome regions are the stored ones"
+        );
+        assert_eq!(outcome.regions[0].ko.as_deref(), Some("안녕하세요"));
+        assert!(outcome.cache_hit_translate, "fast path is a cache hit");
+        let t = &outcome.timings;
+        assert_eq!(
+            (
+                t.decode_ms,
+                t.detect_ms,
+                t.ocr_ms,
+                t.translate_ms,
+                t.inpaint_ms,
+                t.typeset_ms
+            ),
+            (0, 0, 0, 0, 0, 0),
+            "no stage may run on the fast path: {t:?}"
+        );
+        assert!(t.total_ms < 500, "fast path must be near-instant: {t:?}");
+
+        let mut events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+        // SSE consumers still expect the per-page events.
+        let translated = events
+            .iter()
+            .find_map(|e| match e {
+                JobEvent::PageTranslated { cache_hit, ms, .. } => Some((*cache_hit, *ms)),
+                _ => None,
+            })
+            .expect("PageTranslated must be emitted on the fast path");
+        assert!(translated.0, "fast path is a translate cache hit");
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, JobEvent::PageRendered { .. })),
+            "PageRendered must be emitted: {events:?}"
+        );
+        assert!(
+            events.iter().any(|e| matches!(e, JobEvent::PageOcr { .. })),
+            "PageOcr must be emitted: {events:?}"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[tokio::test]
+    async fn process_page_fast_path_skipped_when_forced() {
+        let (engine, store, cfg) = deferred_engine("fastpath-force");
+        let book = store.create_book("Fast Path Force", None).unwrap();
+        let page = seed_fast_path_page(&store, &cfg, &book.id, 0, &[("こんにちは", "안녕하세요")]);
+        seed_rendered_outputs(&store, &cfg, &page);
+
+        let err = engine
+            .process_page(
+                &page.id,
+                &PageOptions {
+                    force: true,
+                    ..Default::default()
+                },
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            err.is_err(),
+            "--force must recompute instead of taking the fast path: {err:?}"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[tokio::test]
+    async fn process_page_fast_path_invalidated_by_region_edit() {
+        let (engine, store, cfg) = deferred_engine("fastpath-edit");
+        let book = store.create_book("Fast Path Edit", None).unwrap();
+        let ko_page =
+            seed_fast_path_page(&store, &cfg, &book.id, 0, &[("こんにちは", "안녕하세요")]);
+        seed_rendered_outputs(&store, &cfg, &ko_page);
+        let bbox_page =
+            seed_fast_path_page(&store, &cfg, &book.id, 1, &[("こんにちは", "안녕하세요")]);
+        seed_rendered_outputs(&store, &cfg, &bbox_page);
+
+        let ko_region = store.list_regions(&ko_page.id).unwrap()[0].clone();
+        store
+            .update_region(
+                &ko_region.id,
+                &RegionPatch {
+                    ko: Some(Some("수정된 번역".to_string())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let bbox_region = store.list_regions(&bbox_page.id).unwrap()[0].clone();
+        store
+            .update_region(
+                &bbox_region.id,
+                &RegionPatch {
+                    bbox: Some(BBox::new(3.0, 3.0, 21.0, 21.0)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        for page in [&ko_page, &bbox_page] {
+            let err = engine
+                .process_page(
+                    page.id.as_str(),
+                    &PageOptions::default(),
+                    &CancellationToken::new(),
+                )
+                .await;
+            assert!(
+                err.is_err(),
+                "an edited region must invalidate the render fast path: {err:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[tokio::test]
+    async fn process_page_fast_path_invalidated_by_missing_output_file() {
+        let (engine, store, cfg) = deferred_engine("fastpath-missing");
+        let book = store.create_book("Fast Path Missing", None).unwrap();
+        let no_translated =
+            seed_fast_path_page(&store, &cfg, &book.id, 0, &[("こんにちは", "안녕하세요")]);
+        let (translated_rel, _) = seed_rendered_outputs(&store, &cfg, &no_translated);
+        std::fs::remove_file(cfg.resolve_data_path(&translated_rel)).unwrap();
+        let no_thumb =
+            seed_fast_path_page(&store, &cfg, &book.id, 1, &[("こんにちは", "안녕하세요")]);
+        let (_, thumb_rel) = seed_rendered_outputs(&store, &cfg, &no_thumb);
+        std::fs::remove_file(cfg.resolve_data_path(&thumb_rel)).unwrap();
+
+        for page in [&no_translated, &no_thumb] {
+            let err = engine
+                .process_page(
+                    page.id.as_str(),
+                    &PageOptions::default(),
+                    &CancellationToken::new(),
+                )
+                .await;
+            assert!(
+                err.is_err(),
+                "a deleted output must force a recompute: {err:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[tokio::test]
+    async fn process_page_fast_path_invalidated_by_page_status() {
+        let (engine, store, cfg) = deferred_engine("fastpath-status");
+        let book = store.create_book("Fast Path Status", None).unwrap();
+        let failed =
+            seed_fast_path_page(&store, &cfg, &book.id, 0, &[("こんにちは", "안녕하세요")]);
+        seed_rendered_outputs(&store, &cfg, &failed);
+        store.set_page_failed(&failed.id, "boom").unwrap();
+        let translated =
+            seed_fast_path_page(&store, &cfg, &book.id, 1, &[("こんにちは", "안녕하세요")]);
+        seed_rendered_outputs(&store, &cfg, &translated);
+        store
+            .update_page_status(&translated.id, PageStatus::Translated, None)
+            .unwrap();
+
+        for page in [&failed, &translated] {
+            let err = engine
+                .process_page(
+                    page.id.as_str(),
+                    &PageOptions::default(),
+                    &CancellationToken::new(),
+                )
+                .await;
+            assert!(
+                err.is_err(),
+                "a non-rendered page must be retried, not skipped: {err:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[tokio::test]
+    async fn process_page_fast_path_applies_to_page_without_regions() {
+        // A cover page (no text regions) is still `Rendered` with a render
+        // cache entry over an empty region list.
+        let (engine, store, cfg) = deferred_engine("fastpath-empty");
+        let book = store.create_book("Fast Path Empty", None).unwrap();
+        let page = seed_fast_path_page(&store, &cfg, &book.id, 0, &[]);
+        seed_rendered_outputs(&store, &cfg, &page);
+
+        let outcome = engine
+            .process_page(&page.id, &PageOptions::default(), &CancellationToken::new())
+            .await
+            .expect("empty-region rendered page must be skipped too");
+        assert!(outcome.regions.is_empty());
+        assert!(outcome.cache_hit_translate);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[tokio::test]
+    async fn process_page_fast_path_with_skip_inpaint() {
+        let (engine, store, cfg) = deferred_engine("fastpath-skipinpaint");
+        let book = store.create_book("Fast Path Skip Inpaint", None).unwrap();
+        let page = seed_fast_path_page(&store, &cfg, &book.id, 0, &[("こんにちは", "안녕하세요")]);
+        seed_rendered_outputs(&store, &cfg, &page);
+
+        let outcome = engine
+            .process_page(
+                &page.id,
+                &PageOptions {
+                    skip_inpaint: true,
+                    ..Default::default()
+                },
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("skip_inpaint must not conflict with the fast path");
+        assert!(outcome.cache_hit_translate);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[tokio::test]
+    async fn translate_book_warm_run_fast_paths_every_rendered_page() {
+        let (engine, store, cfg) = deferred_engine("fastpath-batch");
+        let book = store.create_book("Warm Batch", None).unwrap();
+        const PAGES: i32 = 36;
+        for idx in 0..PAGES {
+            let page =
+                seed_fast_path_page(&store, &cfg, &book.id, idx, &[("こんにちは", "안녕하세요")]);
+            seed_rendered_outputs(&store, &cfg, &page);
+        }
+        let (tx, mut rx) = broadcast::channel::<JobEvent>(4096);
+        let seen: Arc<std::sync::Mutex<Vec<BatchProgress>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let cb_seen = seen.clone();
+        let progress: ProgressCallback = Arc::new(move |p: &BatchProgress| {
+            cb_seen.lock().unwrap().push(*p);
+        });
+
+        let start = Instant::now();
+        let summary = engine
+            .translate_book_with_progress(
+                &book.id,
+                0,
+                PAGES - 1,
+                &PageOptions::default(),
+                &CancellationToken::new(),
+                Some(tx),
+                Some(progress),
+            )
+            .await
+            .unwrap();
+        let elapsed = start.elapsed();
+
+        assert_eq!(
+            (summary.total, summary.done, summary.failed),
+            (PAGES as usize, PAGES as usize, 0)
+        );
+        assert!(!summary.cancelled);
+        assert_eq!(summary.timings.len(), PAGES as usize);
+        assert!(summary.timings.iter().all(|t| t.cache_hit_translate));
+        assert!(
+            summary.timings.iter().all(|t| t.timings.decode_ms == 0
+                && t.timings.detect_ms == 0
+                && t.timings.ocr_ms == 0
+                && t.timings.translate_ms == 0
+                && t.timings.inpaint_ms == 0
+                && t.timings.typeset_ms == 0),
+            "warm batch must not run any stage"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "warm batch must be near-instant, took {elapsed:?}"
+        );
+
+        let mut events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+        let started = events
+            .iter()
+            .filter(|e| matches!(e, JobEvent::PageStarted { .. }))
+            .count();
+        let translated = events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    JobEvent::PageTranslated {
+                        cache_hit: true,
+                        ..
+                    }
+                )
+            })
+            .count();
+        let rendered = events
+            .iter()
+            .filter(|e| matches!(e, JobEvent::PageRendered { .. }))
+            .count();
+        assert_eq!(started, PAGES as usize);
+        assert_eq!(translated, PAGES as usize);
+        assert_eq!(rendered, PAGES as usize);
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, JobEvent::PageFailed { .. })));
+
+        // One "page started" and one "page done" snapshot per page.
+        let progress = seen.lock().unwrap();
+        assert_eq!(progress.len(), PAGES as usize * 2);
+        assert_eq!(progress.last().unwrap().done, PAGES as usize);
+        assert_eq!(progress.last().unwrap().failed, 0);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

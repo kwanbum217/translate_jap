@@ -112,6 +112,23 @@ fn parse_translations(content: &str) -> Result<Vec<Translation>, Vec<ValidationI
     Ok(parsed.translations)
 }
 
+/// Best-effort `id -> ko` map from a raw model answer.
+///
+/// Used to show a rescue request the translation the model already produced and
+/// must not repeat. Duplicates keep the first occurrence; unparseable content
+/// yields an empty map (the rescue still runs with the issue hints).
+pub(crate) fn translations_by_id(
+    content: &str,
+) -> std::collections::BTreeMap<i64, String> {
+    let mut out = std::collections::BTreeMap::new();
+    if let Ok(items) = parse_translations(content) {
+        for item in items {
+            out.entry(item.id).or_insert(item.ko);
+        }
+    }
+    out
+}
+
 /// Validate `content` against `requested_ids` and report what can be kept.
 ///
 /// A requested id is accepted only when it is present exactly once and passes
@@ -672,5 +689,16 @@ mod tests {
         assert!(err
             .iter()
             .any(|e| matches!(e, ValidationIssue::ChineseMix { .. })));
+    }
+
+    #[test]
+    fn translations_by_id_is_best_effort() {
+        let got = translations_by_id(
+            r#"{"translations":[{"id":1,"ko":"하나"},{"id":2,"ko":"둘"},{"id":2,"ko":"중복"}]}"#,
+        );
+        assert_eq!(got.get(&1).map(String::as_str), Some("하나"));
+        assert_eq!(got.get(&2).map(String::as_str), Some("둘"), "duplicates keep the first");
+        assert!(translations_by_id("not json").is_empty());
+        assert!(translations_by_id("").is_empty());
     }
 }

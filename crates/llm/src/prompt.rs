@@ -126,6 +126,73 @@ pub(crate) fn build_partial_messages(
     ]
 }
 
+/// Build chat messages for a single-id rescue retranslation.
+///
+/// Used only after every page-level attempt failed for `id`. The request is
+/// deliberately minimal: the fixed system prompt, that one region's source and
+/// class, the Korean answers already rejected for it, and a strong instruction
+/// to produce something different. Other regions, the glossary and the
+/// previous-page context are intentionally left out, and the answer is expected
+/// to contain only `id`. `retry` is the 1-based rescue attempt for this id.
+pub(crate) fn build_rescue_messages(
+    input: &PageInput,
+    id: i64,
+    previous: &[String],
+    problem_lines: &[String],
+    retry: u32,
+) -> Vec<ChatMessage> {
+    let mut user = format!(
+        "[단일 항목 재번역] rescue {retry}/2\n아래 id {id} 하나만 다시 번역하라. 페이지의 다른 항목은 보지도 출력하지도 마라.\n\n[대상]\n"
+    );
+    let targets: Vec<PromptRegion<'_>> = input
+        .regions
+        .iter()
+        .filter(|r| r.id == id)
+        .map(|r| PromptRegion {
+            id: r.id,
+            class: r.class.as_str(),
+            jp: r.jp.as_str(),
+        })
+        .collect();
+    user.push_str(&serde_json::to_string(&targets).unwrap_or_else(|_| "[]".to_string()));
+
+    if !previous.is_empty() {
+        user.push_str("\n\n[이전 번역(그대로 재사용 금지)]\n");
+        for ko in previous {
+            user.push_str("- \"");
+            user.push_str(ko);
+            user.push_str("\"\n");
+        }
+    }
+
+    if !problem_lines.is_empty() {
+        user.push_str("\n[문제]\n");
+        for line in problem_lines {
+            user.push_str("- ");
+            user.push_str(line);
+            user.push('\n');
+        }
+    }
+
+    user.push_str("\n[강한 금지]\n");
+    if retry > 1 {
+        user.push_str("- 두 번째 시도다. 위 이전 번역들과 다른, 새 표현으로 번역하라.\n");
+    }
+    user.push_str(
+        "- 이전 번역과 같은 문자열을 다시 출력하지 마라. 반드시 이전과 다른 새 번역을 만들어라.\n\
+- 한자/중국어/일본어 가나를 한 글자도 남기지 마라. 한국어 한글(필요한 의성어 포함)로만 써라.\n\
+- 설명, 코드펜스, 서론, 주석을 쓰지 마라.\n\n[규칙]\n",
+    );
+    user.push_str(&format!(
+        "- {{\"translations\":[{{\"id\":{id},\"ko\":\"...\"}}]}} JSON 객체 하나만 출력하라. id는 {id} 하나만 포함한다.\n"
+    ));
+
+    vec![
+        ChatMessage::system(system_prompt()),
+        ChatMessage::user(user),
+    ]
+}
+
 #[derive(serde::Serialize)]
 struct PromptRegion<'a> {
     id: i64,
@@ -319,5 +386,47 @@ mod tests {
             s["properties"]["translations"]["items"]["required"][0],
             "id"
         );
+    }
+
+    #[test]
+    fn rescue_messages_are_minimal_and_demand_a_different_translation() {
+        let input = sample_input();
+        let msgs = build_rescue_messages(
+            &input,
+            1,
+            &["두근두근".to_string()],
+            &["id 1: \"두근두근\" 은 가나가 남아 있다.".to_string()],
+            1,
+        );
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].role, "system");
+        assert_eq!(msgs[0].content, system_prompt(), "system prompt must be byte-identical");
+        let user = &msgs[1].content;
+        assert!(user.contains("[단일 항목 재번역]"), "rescue marker missing: {user}");
+        assert!(user.contains("ドキドキ"), "target source missing: {user}");
+        assert!(!user.contains("逃げろ！"), "other region leaked: {user}");
+        assert!(!user.contains("이전 대사"), "previous page context leaked: {user}");
+        assert!(!user.contains("山姫"), "glossary leaked: {user}");
+        assert!(user.contains("두근두근"), "previous bad translation missing: {user}");
+        assert!(user.contains("이전과 다른"), "no-reuse rule missing: {user}");
+        assert!(user.contains("\"id\":1"), "single-id output shape missing: {user}");
+        assert!(!user.contains("\"id\":0"), "other id in output shape: {user}");
+    }
+
+    #[test]
+    fn rescue_messages_second_retry_lists_every_previous_answer() {
+        let input = sample_input();
+        let first = build_rescue_messages(&input, 0, &["도망가".to_string()], &[], 1);
+        let second = build_rescue_messages(
+            &input,
+            0,
+            &["도망가".to_string(), "도망쳐".to_string()],
+            &[],
+            2,
+        );
+        assert_ne!(first[1].content, second[1].content);
+        let user = &second[1].content;
+        assert!(user.contains("두 번째"), "second retry marker missing: {user}");
+        assert!(user.contains("도망가") && user.contains("도망쳐"), "previous answers missing: {user}");
     }
 }

@@ -2,8 +2,8 @@ mod common;
 
 use common::spawn_mock;
 use translate_jap_llm::{
-    translate_page, ChatMessage, ChatOptions, LlmError, OllamaClient, PageInput, RegionInput,
-    ValidationIssue,
+    system_prompt, translate_page, ChatMessage, ChatOptions, LlmError, OllamaClient, PageInput,
+    RegionInput, ValidationIssue,
 };
 
 fn sample_input() -> PageInput {
@@ -247,6 +247,8 @@ async fn translate_page_retry_failure_returns_validation_error_after_three_attem
             chat_response(r#"{"translations":[]}"#),
             chat_response(r#"{"translations":[]}"#),
             chat_response(r#"{"translations":[]}"#),
+            chat_response(r#"{"translations":[]}"#),
+            chat_response(r#"{"translations":[]}"#),
         ],
     );
     let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
@@ -266,7 +268,8 @@ async fn translate_page_retry_failure_returns_validation_error_after_three_attem
         }
         other => panic!("expected LlmError::Validation, got {other:?}"),
     }
-    assert_eq!(mock.requests().len(), 3);
+    // Three page attempts + two single-id rescue attempts for the only missing id.
+    assert_eq!(mock.requests().len(), 5);
 }
 
 #[tokio::test]
@@ -502,6 +505,8 @@ async fn translate_page_partial_retry_exhausted_reports_only_remaining_issues() 
             ),
             chat_response(r#"{"translations":[{"id":1,"ko":"观望또..."}]}"#),
             chat_response(r#"{"translations":[{"id":1,"ko":"观望또또..."}]}"#),
+            chat_response(r#"{"translations":[{"id":1,"ko":"观望또또또..."}]}"#),
+            chat_response(r#"{"translations":[{"id":1,"ko":"观望또또또또..."}]}"#),
         ],
     );
     let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
@@ -522,11 +527,12 @@ async fn translate_page_partial_retry_exhausted_reports_only_remaining_issues() 
                     .all(|i| matches!(i, ValidationIssue::ChineseMix { id: 1, .. })),
                 "issues: {issues:?}"
             );
-            assert!(raw.contains("观望또또..."));
+            assert!(raw.contains("观望또또"), "raw: {raw}");
         }
         other => panic!("expected LlmError::Validation, got {other:?}"),
     }
-    assert_eq!(mock.requests().len(), 3);
+    // Three page attempts + two single-id rescue attempts for the remaining id.
+    assert_eq!(mock.requests().len(), 5);
 }
 
 #[tokio::test]
@@ -660,4 +666,269 @@ async fn translate_page_duplicate_id_is_retranslated() {
         !joined.contains("にばんめ") && !joined.contains("さんばんめ"),
         "valid ids must not be repeated: {joined}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Rescue: after the three page attempts, retry each remaining id alone with a
+// minimal single-id prompt at fresh temperatures and merge any success.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn translate_page_rescue_after_three_failures_merges_single_id() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![
+            chat_response(
+                r#"{"translations":[{"id":0,"ko":"첫째"},{"id":1,"ko":"观望정도는..."},{"id":2,"ko":"셋째"}]}"#,
+            ),
+            chat_response(r#"{"translations":[{"id":1,"ko":"观望또..."}]}"#),
+            chat_response(r#"{"translations":[{"id":1,"ko":"观望또또..."}]}"#),
+            chat_response(r#"{"translations":[{"id":1,"ko":"둘째"}]}"#),
+        ],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let out = translate_page(&client, &three_region_input())
+        .await
+        .expect("rescue should succeed after page attempts failed");
+    // Rescue is an internal call: the page-attempt contract (1..=3) is unchanged.
+    assert_eq!(out.attempts, 3);
+    assert_eq!(kos(&out), vec![(0, "첫째"), (1, "둘째"), (2, "셋째")]);
+
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 4);
+    assert!((temp_of(&reqs[3]) - 0.5).abs() < 1e-6, "rescue temp: {}", temp_of(&reqs[3]));
+    let contents = message_contents(&reqs[3]);
+    assert_eq!(contents[0], system_prompt(), "system prompt must stay byte-identical");
+    let joined = contents.join("\n");
+    assert!(joined.contains("[단일 항목 재번역]"), "rescue marker missing: {joined}");
+    assert!(joined.contains("にばんめ"), "target source missing: {joined}");
+    assert!(
+        !joined.contains("いちばんめ") && !joined.contains("さんばんめ"),
+        "rescue must not include other regions: {joined}"
+    );
+    assert!(joined.contains("观望또또..."), "previous bad translation missing: {joined}");
+    assert!(joined.contains("이전과 다른"), "no-different-translation rule missing: {joined}");
+    let body = chat_body_json(&reqs[3]);
+    assert_eq!(body["options"]["num_ctx"].as_u64(), Some(8192));
+    assert!(
+        body["options"]["num_predict"].as_u64().unwrap_or(0) >= 4096,
+        "rescue must keep the page budget floor"
+    );
+}
+
+#[tokio::test]
+async fn translate_page_rescue_second_temperature_then_success() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![
+            chat_response(
+                r#"{"translations":[{"id":0,"ko":"观望정도는..."},{"id":1,"ko":"좋아"},{"id":2,"ko":"셋째"}]}"#,
+            ),
+            chat_response(r#"{"translations":[{"id":0,"ko":"观望가..."}]}"#),
+            chat_response(r#"{"translations":[{"id":0,"ko":"观望나..."}]}"#),
+            chat_response(r#"{"translations":[{"id":0,"ko":"观望다..."}]}"#),
+            chat_response(r#"{"translations":[{"id":0,"ko":"첫째"}]}"#),
+        ],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let out = translate_page(&client, &three_region_input())
+        .await
+        .expect("second rescue should succeed");
+    assert_eq!(out.attempts, 3);
+    assert_eq!(kos(&out), vec![(0, "첫째"), (1, "좋아"), (2, "셋째")]);
+
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 5);
+    let temps: Vec<f64> = reqs.iter().map(temp_of).collect();
+    assert!((temps[0] - 0.2).abs() < 1e-6, "temps: {temps:?}");
+    assert!((temps[1] - 0.1).abs() < 1e-6, "temps: {temps:?}");
+    assert!((temps[2] - 0.3).abs() < 1e-6, "temps: {temps:?}");
+    assert!((temps[3] - 0.5).abs() < 1e-6, "temps: {temps:?}");
+    assert!((temps[4] - 0.7).abs() < 1e-6, "temps: {temps:?}");
+    let second_rescue = message_contents(&reqs[4]).join("\n");
+    assert!(second_rescue.contains("观望나..."), "page raw missing: {second_rescue}");
+    assert!(second_rescue.contains("观望다..."), "first rescue bad answer missing: {second_rescue}");
+    assert!(second_rescue.contains("두 번째"), "second rescue must say it is a second try: {second_rescue}");
+}
+
+#[tokio::test]
+async fn translate_page_rescue_exhausted_returns_validation_error_attempts_3() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![
+            chat_response(r#"{"translations":[{"id":0,"ko":"观望정도는..."}]}"#),
+            chat_response(r#"{"translations":[{"id":0,"ko":"观望가..."}]}"#),
+            chat_response(r#"{"translations":[{"id":0,"ko":"观望나..."}]}"#),
+            chat_response(r#"{"translations":[{"id":0,"ko":"观望다..."}]}"#),
+            chat_response(r#"{"translations":[{"id":0,"ko":"观望라..."}]}"#),
+        ],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let err = translate_page(&client, &sample_input())
+        .await
+        .expect_err("rescue should exhaust");
+    match err {
+        LlmError::Validation {
+            attempts,
+            issues,
+            raw,
+        } => {
+            assert_eq!(attempts, 3, "page-attempt contract must stay 3");
+            assert_eq!(issue_ids(&issues), vec![0], "issues: {issues:?}");
+            assert!(raw.contains("观望라..."), "raw: {raw}");
+        }
+        other => panic!("expected LlmError::Validation, got {other:?}"),
+    }
+    assert_eq!(mock.requests().len(), 5);
+}
+
+#[tokio::test]
+async fn translate_page_rescue_partial_id_success_still_errors_without_partial_return() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![
+            chat_response(
+                r#"{"translations":[{"id":0,"ko":"观望하나"},{"id":1,"ko":"观望둘"}]}"#,
+            ),
+            chat_response(
+                r#"{"translations":[{"id":0,"ko":"观望가"},{"id":1,"ko":"观望나"}]}"#,
+            ),
+            chat_response(
+                r#"{"translations":[{"id":0,"ko":"观望다"},{"id":1,"ko":"观望라"}]}"#,
+            ),
+            chat_response(r#"{"translations":[{"id":0,"ko":"첫째"}]}"#),
+            chat_response(r#"{"translations":[{"id":1,"ko":"观望마"}]}"#),
+            chat_response(r#"{"translations":[{"id":1,"ko":"观望바"}]}"#),
+        ],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let input = PageInput {
+        regions: vec![
+            RegionInput {
+                id: 0,
+                jp: "ひとつめ".to_string(),
+                class: "speech".to_string(),
+            },
+            RegionInput {
+                id: 1,
+                jp: "ふたつめ".to_string(),
+                class: "speech".to_string(),
+            },
+        ],
+        glossary: Vec::new(),
+        previous: Vec::new(),
+    };
+    let err = translate_page(&client, &input)
+        .await
+        .expect_err("one id still invalid must fail the page");
+    match err {
+        LlmError::Validation {
+            attempts,
+            issues,
+            raw,
+        } => {
+            assert_eq!(attempts, 3);
+            assert_eq!(issue_ids(&issues), vec![1], "issues: {issues:?}");
+            assert!(raw.contains("观望바"), "raw: {raw}");
+        }
+        other => panic!("expected LlmError::Validation, got {other:?}"),
+    }
+    // 3 page attempts + 1 rescue for id 0 + 2 rescue for id 1.
+    assert_eq!(mock.requests().len(), 6);
+}
+
+#[tokio::test]
+async fn translate_page_rescue_calls_are_capped_per_page() {
+    let (v, p) = version_ps();
+    let five_bad = r#"{"translations":[{"id":0,"ko":"观望"},{"id":1,"ko":"观望"},{"id":2,"ko":"观望"},{"id":3,"ko":"观望"},{"id":4,"ko":"观望"}]}"#;
+    let five_bad2 = r#"{"translations":[{"id":0,"ko":"观望가"},{"id":1,"ko":"观望가"},{"id":2,"ko":"观望가"},{"id":3,"ko":"观望가"},{"id":4,"ko":"观望가"}]}"#;
+    let five_bad3 = r#"{"translations":[{"id":0,"ko":"观望나"},{"id":1,"ko":"观望나"},{"id":2,"ko":"观望나"},{"id":3,"ko":"观望나"},{"id":4,"ko":"观望나"}]}"#;
+    let rescue_bad = r#"{"translations":[{"id":0,"ko":"观望다"}]}"#;
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![
+            chat_response(five_bad),
+            chat_response(five_bad2),
+            chat_response(five_bad3),
+            chat_response(rescue_bad),
+            chat_response(rescue_bad),
+            chat_response(rescue_bad),
+            chat_response(rescue_bad),
+            chat_response(rescue_bad),
+            chat_response(rescue_bad),
+            chat_response(rescue_bad),
+            chat_response(rescue_bad),
+        ],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let input = PageInput {
+        regions: (0..5)
+            .map(|id| RegionInput {
+                id,
+                jp: format!("{id}번째"),
+                class: "speech".to_string(),
+            })
+            .collect(),
+        glossary: Vec::new(),
+        previous: Vec::new(),
+    };
+    let err = translate_page(&client, &input)
+        .await
+        .expect_err("rescue cap leaves ids invalid");
+    match err {
+        LlmError::Validation { attempts, issues, .. } => {
+            assert_eq!(attempts, 3);
+            assert_eq!(issue_ids(&issues), vec![0, 1, 2, 3, 4], "issues: {issues:?}");
+        }
+        other => panic!("expected LlmError::Validation, got {other:?}"),
+    }
+    // 3 page attempts + 8 rescue calls (2 each for ids 0..=3); id 4 gets none.
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 11);
+    let rescue_temps: Vec<f64> = reqs[3..].iter().map(temp_of).collect();
+    let expected: Vec<f64> = [0.5, 0.7, 0.5, 0.7, 0.5, 0.7, 0.5, 0.7].to_vec();
+    assert_eq!(rescue_temps.len(), expected.len());
+    for (got, want) in rescue_temps.iter().zip(&expected) {
+        assert!(
+            (got - want).abs() < 1e-6,
+            "rescue temperatures must alternate 0.5/0.7 per id: {rescue_temps:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn translate_page_rescue_sees_rejected_answers_from_earlier_attempts() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![
+            chat_response(r#"{"translations":[{"id":0,"ko":"观望첫"}]}"#),
+            chat_response(r#"{"translations":[]}"#),
+            chat_response(r#"{"translations":[]}"#),
+            chat_response(r#"{"translations":[]}"#),
+            chat_response(r#"{"translations":[{"id":0,"ko":"좋아"}]}"#),
+        ],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let out = translate_page(&client, &sample_input())
+        .await
+        .expect("second rescue should succeed");
+    assert_eq!(out.attempts, 3);
+    assert_eq!(kos(&out), vec![(0, "좋아")]);
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 5);
+    // The first rescue must list the id 0 answer rejected on attempt 1 even
+    // though the later page answers omitted id 0 entirely.
+    let rescue = message_contents(&reqs[3]).join("\n");
+    assert!(rescue.contains("观望첫"), "earlier rejected answer missing: {rescue}");
 }
