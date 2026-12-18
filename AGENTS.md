@@ -26,7 +26,17 @@
 | 7 | [`docs/qa/TEST_MATRIX.md`](docs/qa/TEST_MATRIX.md) | 요구사항 ↔ 테스트 추적표 |
 | 8 | [`docs/orchestration/README.md`](docs/orchestration/README.md) | Orca 오케스트레이션 로스터/명세/영수증/진행 로그 |
 | 9 | [`docs/orchestration/TDD_DISPATCH.md`](docs/orchestration/TDD_DISPATCH.md) | **코디네이터 TDD 지시·검수 프로토콜** (표준 TDD 블록, 지시 명령, `worker_done` 검수 체크리스트, 명세 템플릿 [`specs/00-spec-template.md`](docs/orchestration/specs/00-spec-template.md)) |
+| 10 | [`docs/orchestration/APPROVAL_TIERS.md`](docs/orchestration/APPROVAL_TIERS.md) | **변경 등급별 승인 수준** (탐색/일상/핵심, 핵심은 사람 승인 + 코드/E2E 리뷰) |
+| 11 | [`docs/orchestration/METRICS.md`](docs/orchestration/METRICS.md) | **속도·품질 쌍 지표** (t0~t5 단계 시간, first-pass/rework/escaped defect, 병목 판정, `scripts/orca_metrics.py`) |
+| 12 | [`docs/orchestration/REVIEW_SHADOW.md`](docs/orchestration/REVIEW_SHADOW.md) · [`shadow-log.md`](docs/orchestration/shadow-log.md) | **리뷰 규칙 섀도 모드/eval 세트**와 실제 섀도 실행 기록 |
 | 참고 | `docs/README.md`, `docs/reviews/`, `docs/qa/` | 문서 인덱스, 리뷰 리포트, QA 증거 |
+
+### 새 세션 시작 체크리스트 (세션이 바뀌어도 유지)
+
+- opencode 세션은 시작 시 이 저장소의 `AGENTS.md`를 자동 주입받는다. pi 워커는 모든 명세(`specs/*.md`)의 `Read first`에 `AGENTS.md`가 포함되어 시작 시 읽는다. 새 세션은 이 파일 2장의 필독 문서(특히 9~12번)를 먼저 확인한다.
+- **코디네이터**: ① 명세 작성 시 `specs/00-spec-template.md`의 `Change tier`(탐색/일상/핵심)를 정하고 `TDD_DISPATCH.md` 2장 표준 TDD 블록을 첨부 ② 완료 검수 후 `METRICS.md` 표에 1행 기록 ③ 새 리뷰 규칙은 `REVIEW_SHADOW.md`/`shadow-log.md`에 먼저 섀도 기록 ④ 정책 훅이 저장소 사본과 다르면 동기화: `diff -q scripts/hooks/orca-worker-mode.ts ~/.pi/agent/extensions/orca-worker-mode.ts || cp scripts/hooks/orca-worker-mode.ts ~/.pi/agent/extensions/orca-worker-mode.ts`.
+- **빌더/리뷰어**: 자신의 명세에서 `Change tier`·TDD 블록·소유 범위·git 금지 규칙을 확인한다. 명세에 없는 규칙은 `AGENTS.md`와 정책 문서를 따른다.
+- 반복 지시는 개인 프롬프트에만 두지 않는다. 새 규칙이 생기면 이 저장소의 `AGENTS.md`/`docs/orchestration/`/`scripts/hooks/`에 반영하고 커밋한다(코디네이터).
 
 ## 3. 저장소 구조
 
@@ -41,7 +51,7 @@ crates/ui                  # Leptos CSR SPA (별도 Cargo.toml, trunk; 워크스
 assets/fonts/              # NotoSansKR-Variable.ttf (git 제외)
 data/                      # 런타임 데이터: models/, books/, cache/, exports/, outputs/, app.db (git 제외)
 docs/                      # 용도별 문서 (planning/architecture/reference/design/guides/orchestration/qa/reviews)
-scripts/                   # download_models.sh, bench_ollama.py
+scripts/                   # download_models.sh, bench_ollama.py, orca_metrics.py, hooks/orca-worker-mode.ts
 ```
 
 ## 4. 절대 규칙 (모든 에이전트)
