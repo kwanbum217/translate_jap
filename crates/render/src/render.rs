@@ -1,9 +1,13 @@
 use std::fs;
 
-use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap};
+use cosmic_text::{
+    Align, Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap,
+};
 use image::{imageops::FilterType, Rgb, RgbImage};
+use translate_jap_core::BBox;
 
 use crate::error::{RenderError, Result};
+use crate::layout::{self, ExpandCaps};
 use crate::types::{RenderOptions, RenderRegion};
 
 /// Render translated regions onto a background image.
@@ -23,21 +27,21 @@ pub fn render_page(
     let img_w = canvas.width() as f32;
     let img_h = canvas.height() as f32;
 
-    for region in regions {
+    // Page-clamped boxes, used both for placement and as the neighbour set
+    // that limits how far a small region may grow.
+    let clamped: Vec<Option<BBox>> = regions
+        .iter()
+        .map(|region| layout::clamp_to_page(&region.bbox, img_w, img_h))
+        .collect();
+
+    for (index, region) in regions.iter().enumerate() {
         let text = region.ko.trim();
         if text.is_empty() {
             continue;
         }
-
-        let bbox = region.bbox.clamp(img_w, img_h);
-        if bbox.is_empty() {
+        let Some(bbox) = clamped[index] else {
             continue;
-        }
-
-        let inner_x = bbox.x1 + opts.padding;
-        let inner_y = bbox.y1 + opts.padding;
-        let inner_w = (bbox.width() - opts.padding * 2.0).max(1.0);
-        let inner_h = (bbox.height() - opts.padding * 2.0).max(1.0);
+        };
 
         if let Some(bg) = opts.background_override {
             fill_rect(&mut canvas, &bbox, bg);
@@ -52,12 +56,33 @@ pub fn render_page(
             .family(Family::Name(&opts.font_family))
             .weight(weight);
 
-        let font_size = fit_font_size(
+        let others: Vec<BBox> = clamped
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .filter_map(|(_, other)| *other)
+            .collect();
+
+        // Text is laid out inside `inner`; `placement` is the hard drawing
+        // boundary (page-clamped, includes the padding as slack for glyph
+        // overhang).
+        let (placement, inner) = place_text(
             &mut font_system,
             text,
             &attrs,
-            inner_w,
-            inner_h,
+            &bbox,
+            &others,
+            img_w,
+            img_h,
+            region.font_size,
+            opts,
+        );
+
+        let font_size = choose_text_size(
+            &mut font_system,
+            text,
+            &attrs,
+            &inner,
             region.font_size,
             opts,
         );
@@ -69,17 +94,15 @@ pub fn render_page(
             text,
             &attrs,
             font_size,
-            inner_x,
-            inner_y,
-            inner_w,
-            inner_h,
-            &bbox,
+            &inner,
+            &placement,
             opts,
         );
 
         // Simple bold fallback for fonts where weight change is subtle:
         // overdraw with a 1px x offset when bold is requested.
         if region.bold.unwrap_or(false) {
+            let shifted = BBox::new(inner.x1 + 1.0, inner.y1, inner.x2 + 1.0, inner.y2);
             draw_text(
                 &mut canvas,
                 &mut font_system,
@@ -87,11 +110,8 @@ pub fn render_page(
                 text,
                 &attrs,
                 font_size,
-                inner_x + 1.0,
-                inner_y,
-                inner_w,
-                inner_h,
-                &bbox,
+                &shifted,
+                &placement,
                 opts,
             );
         }
@@ -119,84 +139,89 @@ fn load_font_system(opts: &RenderOptions) -> Result<FontSystem> {
     Ok(font_system)
 }
 
-fn fit_font_size(
+/// Lay out `text` into a shaped buffer for a given width and font size.
+///
+/// Measuring and drawing both go through this function so the two can never
+/// disagree about wrapping or alignment.
+fn layout_buffer(
     font_system: &mut FontSystem,
     text: &str,
     attrs: &Attrs,
-    inner_w: f32,
-    inner_h: f32,
-    explicit_font_size: Option<f32>,
+    width: f32,
+    font_size: f32,
     opts: &RenderOptions,
-) -> f32 {
-    let min_size = opts.min_font_size.max(1.0);
-    let max_size = opts.max_font_size.max(min_size);
+) -> Buffer {
+    let metrics = Metrics::relative(font_size, opts.line_height_scale);
+    let mut buffer = Buffer::new(font_system, metrics);
+    buffer.set_wrap(Wrap::WordOrGlyph);
+    buffer.set_size(Some(width.max(1.0)), None);
+    buffer.set_text(text, attrs, Shaping::Advanced, Some(Align::Center));
+    buffer.shape_until_scroll(font_system, false);
+    buffer
+}
 
-    if let Some(explicit) = explicit_font_size {
-        let start = explicit.clamp(min_size, max_size);
-        if text_fits(font_system, text, attrs, inner_w, inner_h, start, opts) {
-            return start;
-        }
-        return shrink_to_fit(font_system, text, attrs, inner_w, inner_h, min_size, start, opts);
+/// Vertical font metrics (ascent above and descent below the baseline) in
+/// pixels for `font_size`.
+fn font_extents(font_system: &mut FontSystem, weight: Weight, font_size: f32) -> (f32, f32) {
+    let fallback = (font_size, font_size * 0.25);
+    let Some(face_id) = font_system.db().faces().next().map(|face| face.id) else {
+        return fallback;
+    };
+    let Some(font) = font_system.get_font(face_id, weight) else {
+        return fallback;
+    };
+    let metrics = font.as_swash().metrics(&[]);
+    let units_per_em = metrics.units_per_em as f32;
+    if units_per_em <= 0.0 {
+        return fallback;
     }
+    let scale = font_size / units_per_em;
+    let ascent = (metrics.ascent * scale).max(0.0);
+    // Swash reports the descent as a positive distance below the baseline.
+    let descent = (metrics.descent * scale).max(0.0);
+    (ascent, descent)
+}
 
-    // No explicit size: pick largest size in [min, default_font_size ceiling] that fits.
-    let auto_max = opts.default_font_size.clamp(min_size, max_size);
-    if text_fits(font_system, text, attrs, inner_w, inner_h, min_size, opts) {
-        let mut lo = min_size;
-        let mut hi = auto_max;
-        let mut best = min_size;
-        while lo <= hi {
-            let mid = ((lo + hi) / 2.0).floor();
-            let mid = mid.clamp(min_size, auto_max);
-            if text_fits(font_system, text, attrs, inner_w, inner_h, mid, opts) {
-                best = mid;
-                lo = mid + 1.0;
-            } else {
-                if mid <= min_size {
-                    break;
-                }
-                hi = mid - 1.0;
-            }
-            if lo > auto_max {
-                break;
-            }
-        }
-        best
-    } else {
-        min_size
+/// Ink extent of a shaped buffer relative to its layout origin.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TextExtent {
+    /// Rightmost advance/offset edge.
+    width: f32,
+    /// Top of the glyph ink (may be negative: ascent exceeds the line box).
+    top: f32,
+    /// Bottom of the glyph ink.
+    bottom: f32,
+}
+
+impl TextExtent {
+    fn height(&self) -> f32 {
+        (self.bottom - self.top).max(0.0)
     }
 }
 
-fn shrink_to_fit(
-    font_system: &mut FontSystem,
-    text: &str,
-    attrs: &Attrs,
-    inner_w: f32,
-    inner_h: f32,
-    min_size: f32,
-    start: f32,
-    opts: &RenderOptions,
-) -> f32 {
-    let mut lo = min_size;
-    let mut hi = start;
-    let mut best = min_size;
-    while lo <= hi {
-        let mid = ((lo + hi) / 2.0).floor();
-        let mid = mid.clamp(min_size, start);
-        if text_fits(font_system, text, attrs, inner_w, inner_h, mid, opts) {
-            best = mid;
-            lo = mid + 1.0;
-        } else {
-            if mid <= min_size {
-                break;
-            }
-            hi = mid - 1.0;
-        }
-        if lo > start {
-            break;
+fn measure_buffer(buffer: &Buffer, ascent: f32, descent: f32) -> TextExtent {
+    let mut top = f32::INFINITY;
+    let mut bottom = f32::NEG_INFINITY;
+    let mut width: f32 = 0.0;
+    for run in buffer.layout_runs() {
+        // Ink of a line is anchored at its baseline, not at its line box: the
+        // line box may be shorter than ascent + descent.
+        top = top.min(run.line_y - ascent);
+        bottom = bottom.max(run.line_y + descent);
+        width = width.max(run.line_w);
+        for glyph in run.glyphs.iter() {
+            let x_offset = glyph.font_size * glyph.x_offset;
+            width = width.max(glyph.x + x_offset + glyph.w);
         }
     }
-    best
+    if !top.is_finite() || !bottom.is_finite() {
+        return TextExtent {
+            width: 0.0,
+            top: 0.0,
+            bottom: 0.0,
+        };
+    }
+    TextExtent { width, top, bottom }
 }
 
 fn text_fits(
@@ -208,42 +233,81 @@ fn text_fits(
     font_size: f32,
     opts: &RenderOptions,
 ) -> bool {
-    let (total_h, max_w) = measure_text(font_system, text, attrs, inner_w, font_size, opts);
-    total_h <= inner_h + 0.5 && max_w <= inner_w + 1.0
+    let buffer = layout_buffer(font_system, text, attrs, inner_w, font_size, opts);
+    let (ascent, descent) = font_extents(font_system, attrs.weight, font_size);
+    let extent = measure_buffer(&buffer, ascent, descent);
+    // Half a pixel of tolerance covers sub-pixel advance rounding.
+    extent.height() <= inner_h + 0.5 && extent.width <= inner_w + 0.5
 }
 
-fn measure_text(
+/// Decide where text may be drawn for one region.
+///
+/// Returns `(placement, inner)`: `placement` is the page-clamped box that also
+/// bounds drawing (grown when a readable size does not fit), `inner` is the
+/// padded area used for layout.
+fn place_text(
     font_system: &mut FontSystem,
     text: &str,
     attrs: &Attrs,
-    inner_w: f32,
-    font_size: f32,
+    bbox: &BBox,
+    others: &[BBox],
+    page_w: f32,
+    page_h: f32,
+    explicit_font_size: Option<f32>,
     opts: &RenderOptions,
-) -> (f32, f32) {
-    let metrics = Metrics::relative(font_size, opts.line_height_scale);
-    let mut buffer = Buffer::new(font_system, metrics);
-    buffer.set_wrap(Wrap::WordOrGlyph);
-    buffer.set_size(Some(inner_w.max(1.0)), None);
-    buffer.set_text(text, attrs, Shaping::Advanced, Some(cosmic_text::Align::Center));
-    buffer.shape_until_scroll(font_system, false);
+) -> (BBox, BBox) {
+    let padding = opts.padding.max(0.0);
+    let min_size = opts.min_font_size.max(1.0);
+    let max_size = opts.max_font_size.max(min_size);
+    let start = explicit_font_size
+        .unwrap_or(opts.default_font_size)
+        .clamp(min_size, max_size);
+    // The readability floor never exceeds the requested size.
+    let readable = opts.readable_min_font_size.max(min_size).min(start);
 
-    let mut total_h: f32 = 0.0;
-    let mut max_w: f32 = 0.0;
-    for run in buffer.layout_runs() {
-        total_h = total_h.max(run.line_top + run.line_height);
-        max_w = max_w.max(run.line_w);
-        for glyph in run.glyphs.iter() {
-            max_w = max_w.max(glyph.x + glyph.w);
-            // also consider x_offset-adjusted extents
-            let xoff = glyph.font_size * glyph.x_offset;
-            max_w = max_w.max(glyph.x + xoff + glyph.w);
-        }
-    }
-    if total_h == 0.0 {
-        // no layout runs (e.g. empty) - treat as zero
-        total_h = 0.0;
-    }
-    (total_h, max_w)
+    let base_inner = layout::inner_area(bbox, padding, page_w, page_h);
+    let needs_room = !text_fits(
+        font_system,
+        text,
+        attrs,
+        base_inner.width(),
+        base_inner.height(),
+        readable,
+        opts,
+    );
+    let placement = if needs_room {
+        layout::expand_bbox(bbox, others, page_w, page_h, ExpandCaps::default())
+    } else {
+        *bbox
+    };
+    let inner = layout::inner_area(&placement, padding, page_w, page_h);
+    (placement, inner)
+}
+
+fn choose_text_size(
+    font_system: &mut FontSystem,
+    text: &str,
+    attrs: &Attrs,
+    inner: &BBox,
+    explicit_font_size: Option<f32>,
+    opts: &RenderOptions,
+) -> f32 {
+    let min_size = opts.min_font_size.max(1.0);
+    let max_size = opts.max_font_size.max(min_size);
+    let start = explicit_font_size
+        .unwrap_or(opts.default_font_size)
+        .clamp(min_size, max_size);
+    layout::choose_font_size(start, min_size, opts.readable_min_font_size, |size| {
+        text_fits(
+            font_system,
+            text,
+            attrs,
+            inner.width(),
+            inner.height(),
+            size,
+            opts,
+        )
+    })
 }
 
 fn draw_text(
@@ -253,28 +317,19 @@ fn draw_text(
     text: &str,
     attrs: &Attrs,
     font_size: f32,
-    inner_x: f32,
-    inner_y: f32,
-    inner_w: f32,
-    inner_h: f32,
-    clip_bbox: &translate_jap_core::BBox,
+    inner: &BBox,
+    clip: &BBox,
     opts: &RenderOptions,
 ) {
-    let metrics = Metrics::relative(font_size, opts.line_height_scale);
-    let mut buffer = Buffer::new(font_system, metrics);
-    buffer.set_wrap(Wrap::WordOrGlyph);
-    buffer.set_size(Some(inner_w.max(1.0)), None);
-    buffer.set_text(text, attrs, Shaping::Advanced, Some(cosmic_text::Align::Center));
-    buffer.shape_until_scroll(font_system, false);
+    let buffer = layout_buffer(font_system, text, attrs, inner.width(), font_size, opts);
+    let (ascent, descent) = font_extents(font_system, attrs.weight, font_size);
+    let extent = measure_buffer(&buffer, ascent, descent);
 
-    // Compute total text height for vertical centering.
-    let mut total_h: f32 = 0.0;
-    // We need to scan runs; but layout_runs() is an iterator tied to buffer.
-    for run in buffer.layout_runs() {
-        total_h = total_h.max(run.line_top + run.line_height);
-    }
-    let y_offset = inner_y + ((inner_h - total_h) / 2.0).max(0.0);
-    let x_offset = inner_x;
+    // Center the measured ink box inside `inner`. When the text is taller than
+    // the area it overflows symmetrically into the padding instead of being
+    // pinned to the top and cut off at the bottom.
+    let y_offset = inner.y1 + (inner.height() - extent.height()) / 2.0 - extent.top;
+    let x_offset = inner.x1;
 
     let text_color = Color::rgb(opts.color[0], opts.color[1], opts.color[2]);
 
@@ -285,7 +340,7 @@ fn draw_text(
             if let Some(image) = swash_cache.get_image(font_system, physical.cache_key) {
                 let gx = physical.x + image.placement.left;
                 let gy = physical.y - image.placement.top;
-                draw_swash_image(canvas, gx, gy, image, color, clip_bbox);
+                draw_swash_image(canvas, gx, gy, image, color, clip);
             }
         }
     }
@@ -326,7 +381,15 @@ fn draw_swash_image(
                     if px < clip_x1 || py < clip_y1 || px >= clip_x2 || py >= clip_y2 {
                         continue;
                     }
-                    blend_pixel(canvas, px as u32, py as u32, color.r(), color.g(), color.b(), alpha);
+                    blend_pixel(
+                        canvas,
+                        px as u32,
+                        py as u32,
+                        color.r(),
+                        color.g(),
+                        color.b(),
+                        alpha,
+                    );
                 }
             }
         }
@@ -378,7 +441,15 @@ fn draw_swash_image(
                     // use alpha channel as coverage
                     let cov = ((r as u16 + g as u16 + b as u16) / 3) as u8;
                     let alpha = ((cov as u16 * a as u16) / 255) as u8;
-                    blend_pixel(canvas, px as u32, py as u32, color.r(), color.g(), color.b(), alpha);
+                    blend_pixel(
+                        canvas,
+                        px as u32,
+                        py as u32,
+                        color.r(),
+                        color.g(),
+                        color.b(),
+                        alpha,
+                    );
                 }
             }
         }
@@ -457,4 +528,169 @@ pub fn encode_png(image: &RgbImage) -> Result<Vec<u8>> {
         image::ExtendedColorType::Rgb8,
     )?;
     Ok(buf.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgb;
+
+    fn test_font_path() -> Option<std::path::PathBuf> {
+        let candidates = [
+            std::path::PathBuf::from("assets/fonts/NotoSansKR-Variable.ttf"),
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/fonts/NotoSansKR-Variable.ttf"),
+        ];
+        candidates.into_iter().find(|p| p.exists())
+    }
+
+    fn test_opts() -> Option<RenderOptions> {
+        Some(RenderOptions {
+            font_path: test_font_path()?,
+            ..RenderOptions::default()
+        })
+    }
+
+    /// Bounding box (inclusive pixel bounds) of all non-background pixels.
+    fn ink_bounds(canvas: &RgbImage) -> Option<(i32, i32, i32, i32)> {
+        let mut min_x = i32::MAX;
+        let mut min_y = i32::MAX;
+        let mut max_x = i32::MIN;
+        let mut max_y = i32::MIN;
+        for (x, y, pixel) in canvas.enumerate_pixels() {
+            if pixel.0 != [255, 255, 255] {
+                min_x = min_x.min(x as i32);
+                min_y = min_y.min(y as i32);
+                max_x = max_x.max(x as i32);
+                max_y = max_y.max(y as i32);
+            }
+        }
+        if max_x < min_x {
+            None
+        } else {
+            Some((min_x, min_y, max_x, max_y))
+        }
+    }
+
+    fn draw_unclipped(
+        canvas: &mut RgbImage,
+        font_system: &mut FontSystem,
+        buffer: &Buffer,
+        y_offset: f32,
+    ) {
+        let mut cache = SwashCache::new();
+        let clip =
+            translate_jap_core::BBox::new(0.0, 0.0, canvas.width() as f32, canvas.height() as f32);
+        for run in buffer.layout_runs() {
+            for glyph in run.glyphs.iter() {
+                let physical = glyph.physical((0.0, y_offset + run.line_y), 1.0);
+                if let Some(image) = cache.get_image(font_system, physical.cache_key) {
+                    let gx = physical.x + image.placement.left;
+                    let gy = physical.y - image.placement.top;
+                    draw_swash_image(canvas, gx, gy, image, Color::rgb(0, 0, 0), &clip);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn measured_ink_covers_every_drawn_pixel() {
+        let Some(opts) = test_opts() else {
+            println!("skipping: test font not found");
+            return;
+        };
+        let mut font_system = load_font_system(&opts).expect("font system");
+        let attrs = Attrs::new().family(Family::Name(&opts.font_family));
+        let text = "가나다라 마바사아 자차카타 파하";
+
+        for size in [10.0_f32, 13.0, 24.0, 40.0] {
+            for width in [24.0_f32, 60.0, 160.0] {
+                let buffer = layout_buffer(&mut font_system, text, &attrs, width, size, &opts);
+                let (ascent, descent) = font_extents(&mut font_system, attrs.weight, size);
+                let extent = measure_buffer(&buffer, ascent, descent);
+
+                let mut canvas = RgbImage::from_pixel(400, 400, Rgb([255, 255, 255]));
+                // Align the measured ink top with y = 0.
+                draw_unclipped(&mut canvas, &mut font_system, &buffer, -extent.top);
+                let Some((min_x, min_y, max_x, max_y)) = ink_bounds(&canvas) else {
+                    panic!("no ink drawn for size={size} width={width}");
+                };
+
+                assert!(
+                    min_x >= -1 && min_y >= -1,
+                    "ink starts before measured box: {:?} for size={size} width={width}",
+                    (min_x, min_y)
+                );
+                assert!(
+                    max_x as f32 <= extent.width + 1.0,
+                    "ink width {} exceeds measured width {} for size={size} width={width}",
+                    max_x,
+                    extent.width
+                );
+                assert!(
+                    max_y as f32 <= extent.height() + 1.0,
+                    "ink height {} exceeds measured height {} for size={size} width={width}",
+                    max_y,
+                    extent.height()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn text_that_fits_is_drawn_inside_the_inner_area() {
+        let Some(opts) = test_opts() else {
+            println!("skipping: test font not found");
+            return;
+        };
+        let mut font_system = load_font_system(&opts).expect("font system");
+        let attrs = Attrs::new().family(Family::Name(&opts.font_family));
+        let text = "가나다라마바사";
+        // Deliberately tight: the line box fits but the glyph descent may not.
+        let inner = translate_jap_core::BBox::new(10.0, 10.0, 110.0, 24.0);
+        let page_clip = translate_jap_core::BBox::new(0.0, 0.0, 400.0, 400.0);
+
+        let mut checked = 0usize;
+        for size in 10..=24 {
+            let size = size as f32;
+            if !text_fits(
+                &mut font_system,
+                text,
+                &attrs,
+                inner.width(),
+                inner.height(),
+                size,
+                &opts,
+            ) {
+                continue;
+            }
+            checked += 1;
+            let mut canvas = RgbImage::from_pixel(400, 400, Rgb([255, 255, 255]));
+            let mut cache = SwashCache::new();
+            draw_text(
+                &mut canvas,
+                &mut font_system,
+                &mut cache,
+                text,
+                &attrs,
+                size,
+                &inner,
+                &page_clip,
+                &opts,
+            );
+            let Some((min_x, min_y, max_x, max_y)) = ink_bounds(&canvas) else {
+                panic!("no ink for size={size}");
+            };
+            assert!(
+                min_x as f32 >= inner.x1 - 1.0
+                    && min_y as f32 >= inner.y1 - 1.0
+                    && max_x as f32 <= inner.x2 + 1.0
+                    && max_y as f32 <= inner.y2 + 1.0,
+                "text declared fitting but ink {:?} escaped inner area {:?} at size {size}",
+                (min_x, min_y, max_x, max_y),
+                inner
+            );
+        }
+        assert!(checked > 0, "no font size was considered fitting");
+    }
 }

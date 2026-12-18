@@ -4,11 +4,11 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 use translate_jap_core::config::normalize_ollama_url;
 
-use crate::prompt::{build_messages, translation_json_schema};
-use crate::validate::{offending_chars, validate_response_for_input};
+use crate::prompt::{build_messages, build_partial_messages, translation_json_schema};
+use crate::validate::{offending_chars, validate_partial};
 use crate::{
     ChatMessage, ChatOptions, ChatResult, LlmError, LlmHealth, PageInput, TranslateOutcome,
-    ValidationIssue,
+    Translation, ValidationIssue,
 };
 
 /// Default Ollama model used when none is provided.
@@ -336,17 +336,29 @@ struct ChatResponseMessage {
 /// Translate a page: build messages -> chat (format=schema) -> validate.
 ///
 /// Up to three attempts: the first uses the configured temperature, retry 1 uses
-/// 0.1 and retry 2 uses 0.3. After each validation failure the raw response and a
-/// corrective message naming the issues are appended to the conversation, and the
-/// next attempt uses the same output budget. Returns
-/// `LlmError::Validation { attempts: 3, .. }` after the last failure.
+/// 0.1 and retry 2 uses 0.3. Translations that already passed validation are
+/// kept; after a failed attempt only the still-problematic ids are requested
+/// again (their source text plus a concise fix hint), and the partial answer is
+/// merged into the kept ones. When the first answer has no usable translation
+/// (invalid JSON, no id present), the retry falls back to a full-page corrective
+/// message. Returns `LlmError::Validation { attempts: 3, .. }` after the last
+/// failure. The returned translations follow the input id order exactly.
 pub async fn translate_page(
     client: &OllamaClient,
     input: &PageInput,
 ) -> Result<TranslateOutcome, LlmError> {
-    let mut messages = build_messages(input);
+    let expected: Vec<i64> = input.regions.iter().map(|r| r.id).collect();
+    let jp_by_id: std::collections::BTreeMap<i64, String> = input
+        .regions
+        .iter()
+        .map(|r| (r.id, r.jp.clone()))
+        .collect();
     let format = Some(translation_json_schema());
     let num_predict = page_num_predict(client.cfg.num_predict, client.cfg.num_ctx);
+
+    let mut full_messages = build_messages(input);
+    let mut partial: Option<PartialRetry> = None;
+    let mut merged: std::collections::BTreeMap<i64, String> = std::collections::BTreeMap::new();
 
     let mut attempt: u32 = 0;
     loop {
@@ -360,32 +372,85 @@ pub async fn translate_page(
             temperature,
             num_predict,
         };
+        let messages = match &partial {
+            Some(p) => p.messages.clone(),
+            None => full_messages.clone(),
+        };
         let result = client.chat(&messages, format.clone(), &opts).await?;
         let raw = result.content.clone();
-        match validate_response_for_input(&raw, input) {
-            Ok(translations) => {
-                return Ok(TranslateOutcome {
-                    translations,
-                    attempts: attempt,
-                    raw,
-                    usage: Some(result),
-                });
-            }
-            Err(issues) => {
-                if attempt >= MAX_TRANSLATE_ATTEMPTS {
-                    warn!(attempt, issues = ?issues, "translation validation failed after retries");
-                    return Err(LlmError::Validation {
-                        attempts: attempt,
-                        issues,
-                        raw,
-                    });
-                }
-                warn!(attempt, issues = ?issues, "translation validation failed, retrying");
-                messages.push(ChatMessage::assistant(raw.clone()));
-                messages.push(ChatMessage::user(build_correction_message(&issues)));
-            }
+
+        let (requested, report_unexpected): (&[i64], bool) = match &partial {
+            Some(p) => (&p.ids, false),
+            None => (&expected, true),
+        };
+        let validation = validate_partial(&raw, requested, &jp_by_id, report_unexpected);
+        let had_accepted = !validation.accepted.is_empty();
+        for (id, ko) in validation.accepted {
+            merged.insert(id, ko);
+        }
+        let remaining: Vec<i64> = expected
+            .iter()
+            .copied()
+            .filter(|id| !merged.contains_key(id))
+            .collect();
+
+        if remaining.is_empty() {
+            let translations: Vec<Translation> = expected
+                .iter()
+                .filter_map(|id| {
+                    merged.get(id).map(|ko| Translation {
+                        id: *id,
+                        ko: ko.clone(),
+                    })
+                })
+                .collect();
+            return Ok(TranslateOutcome {
+                translations,
+                attempts: attempt,
+                raw,
+                usage: Some(result),
+            });
+        }
+
+        if attempt >= MAX_TRANSLATE_ATTEMPTS {
+            warn!(
+                attempt,
+                issues = ?validation.issues,
+                "translation validation failed after retries"
+            );
+            return Err(LlmError::Validation {
+                attempts: attempt,
+                issues: validation.issues,
+                raw,
+            });
+        }
+        warn!(
+            attempt,
+            issues = ?validation.issues,
+            "translation validation failed, retrying"
+        );
+
+        if partial.is_none() && !had_accepted {
+            // Nothing usable to keep (invalid JSON, no id present): correct the
+            // whole page as before.
+            full_messages.push(ChatMessage::assistant(raw));
+            full_messages.push(ChatMessage::user(build_correction_message(&validation.issues)));
+        } else {
+            let problem_lines: Vec<String> =
+                validation.issues.iter().map(issue_fix_hint).collect();
+            partial = Some(PartialRetry {
+                ids: remaining.clone(),
+                messages: build_partial_messages(input, &remaining, &problem_lines),
+            });
         }
     }
+}
+
+/// Pending partial retranslation: the ids still missing a valid translation and
+/// the request that asks for exactly those ids.
+struct PartialRetry {
+    ids: Vec<i64>,
+    messages: Vec<ChatMessage>,
 }
 
 /// Output-token budget for a page request: the configured value is a floor-aware

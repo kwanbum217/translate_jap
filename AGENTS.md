@@ -93,7 +93,7 @@ cd crates/ui && trunk build --release                          # UI → target/s
 - **좌표**: `BBox {x1,y1,x2,y2}` 는 **원본 페이지 픽셀 좌표**(f32, 좌상단 원점). `idx` 는 페이지/영역 모두 **0-based**. 문서 출력의 페이지 번호는 `idx+1`.
 - **경로**: DB `image_path`/`translated_path`/`thumb_path` 는 `data_dir` 기준 **상대 경로**(`books/<id>/pages/000.webp`). 원본은 **바이트 그대로** 복사(`books/<id>/pages/{idx:03}.{ext}`), 번역본은 `translated/{idx:03}.webp`, 썸네일 `thumbs/{idx:03}.webp`(긴 변 1280).
 - **캐시**: `translate_jap_core::hash` 키 사용. detect(`detect:{image_sha}`, 마스크 `cache/masks/{sha}.png`), OCR(`ocr:{sha}:{x1}:{y1}:{x2}:{y2}`), 번역(`llm::cache_key`), clean bg(`cache/clean/{safe_key}.png`), render(`render_cache_key`). `--force`/`force:true` 는 번역·렌더 캐시 무시.
-- **LLM 호출 규칙**: 페이지당 1회, `stream:false`, `think:false`, `keep_alive:-1`, `options.num_ctx=8192`, `temperature:0.2`, `num_predict=4096`(`max(config,4096)`을 num_ctx로 상한), `format`=JSON 스키마. 검증 실패 시 **최대 2회 재시도**(1차 temperature 0.1, 2차 0.3, 교정 메시지 누적; 총 3회 시도). 동시 in-flight 는 전역 세마포어(permits=1) 로 1.
+- **LLM 호출 규칙**: 페이지당 1회, `stream:false`, `think:false`, `keep_alive:-1`, `options.num_ctx=8192`, `temperature:0.2`, `num_predict=4096`(`max(config,4096)`을 num_ctx로 상한), `format`=JSON 스키마. 검증 실패 시 **최대 2회 재시도**(1차 temperature 0.1, 2차 0.3; 총 3회 시도). 재시도는 유효 id를 유지하고 **문제 id만 부분 재번역·병합**하며, InvalidJson 등 유효 id가 없으면 전체 페이지 교정으로 폴백한다. 동시 in-flight 는 전역 세마포어(permits=1) 로 1.
 - **LLM 검증**: 코드펜스 외 설명 금지, id 집합 정확 일치(누락/중복/추가 금지), 빈 번역 금지, 가나 잔존 금지, 한자/한국어 한자 표기 비율 제한, 과다 길이 금지, 거부/설명 문장 금지. 시스템 프롬프트는 페이지마다 바이트 동일(접두 캐시).
 - **Inpaint fallback**: LaMa 실패 시 마스크 영역을 흰색(255)으로 채워 페이지는 계속 출력(경고 로그).
 - **실패 격리**: 페이지 실패는 `status='failed', error=...` 저장 후 배치 계속. 취소는 `CancellationToken`.

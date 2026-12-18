@@ -55,7 +55,7 @@ pub fn validate_response(
     expected_ids: &[i64],
 ) -> Result<Vec<Translation>, Vec<ValidationIssue>> {
     let empty: std::collections::BTreeMap<i64, String> = std::collections::BTreeMap::new();
-    validate_response_inner(content, expected_ids, &empty, false)
+    validate_response_inner(content, expected_ids, &empty)
 }
 
 /// Parse and validate a model response using per-region JP text for length checks.
@@ -68,105 +68,153 @@ pub fn validate_response_for_input(
         jp_by_id.insert(r.id, r.jp.clone());
     }
     let expected: Vec<i64> = input.regions.iter().map(|r| r.id).collect();
-    validate_response_inner(content, &expected, &jp_by_id, true)
+    validate_response_inner(content, &expected, &jp_by_id)
 }
 
 fn validate_response_inner(
     content: &str,
     expected_ids: &[i64],
     jp_by_id: &std::collections::BTreeMap<i64, String>,
-    jp_aware: bool,
 ) -> Result<Vec<Translation>, Vec<ValidationIssue>> {
+    let v = validate_partial(content, expected_ids, jp_by_id, true);
+    if !v.issues.is_empty() {
+        return Err(v.issues);
+    }
+    Ok(expected_ids
+        .iter()
+        .filter_map(|id| {
+            v.accepted.get(id).map(|ko| Translation {
+                id: *id,
+                ko: ko.clone(),
+            })
+        })
+        .collect())
+}
+
+/// Result of validating a response against a set of requested ids.
+///
+/// `accepted` holds only the ids that passed every per-id check; `issues` holds
+/// every problem found, so a caller can keep the accepted translations and
+/// re-translate just the rest.
+pub(crate) struct PartialValidation {
+    pub accepted: std::collections::BTreeMap<i64, String>,
+    pub issues: Vec<ValidationIssue>,
+}
+
+fn parse_translations(content: &str) -> Result<Vec<Translation>, Vec<ValidationIssue>> {
     let json_str = extract_json(content).ok_or_else(|| {
         vec![ValidationIssue::InvalidJson(
             "response has no JSON object with a translations field".to_string(),
         )]
     })?;
-
     let parsed: TranslationResponse = serde_json::from_str(&json_str)
         .map_err(|e| vec![ValidationIssue::InvalidJson(e.to_string())])?;
+    Ok(parsed.translations)
+}
+
+/// Validate `content` against `requested_ids` and report what can be kept.
+///
+/// A requested id is accepted only when it is present exactly once and passes
+/// the empty/kana/hanja/length/refusal checks. `report_unexpected` controls
+/// whether ids outside `requested_ids` are reported: full-page validation wants
+/// that, partial retranslation responses ignore them (only requested ids are
+/// merged).
+pub(crate) fn validate_partial(
+    content: &str,
+    requested_ids: &[i64],
+    jp_by_id: &std::collections::BTreeMap<i64, String>,
+    report_unexpected: bool,
+) -> PartialValidation {
+    let items = match parse_translations(content) {
+        Ok(items) => items,
+        Err(issues) => {
+            return PartialValidation {
+                accepted: std::collections::BTreeMap::new(),
+                issues,
+            }
+        }
+    };
 
     let mut issues: Vec<ValidationIssue> = Vec::new();
-    let mut seen: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
     let mut by_id: std::collections::BTreeMap<i64, String> = std::collections::BTreeMap::new();
-
-    for item in &parsed.translations {
-        if seen.contains(&item.id) {
+    let mut duplicated: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
+    for item in &items {
+        if by_id.contains_key(&item.id) {
             issues.push(ValidationIssue::DuplicateId(item.id));
+            duplicated.insert(item.id);
             continue;
         }
-        seen.insert(item.id);
         by_id.insert(item.id, item.ko.clone());
     }
 
-    let expected_set: std::collections::BTreeSet<i64> = expected_ids.iter().copied().collect();
-    for id in expected_ids {
+    let requested_set: std::collections::BTreeSet<i64> = requested_ids.iter().copied().collect();
+    for id in requested_ids {
         if !by_id.contains_key(id) {
             issues.push(ValidationIssue::MissingId(*id));
         }
     }
-    for id in by_id.keys() {
-        if !expected_set.contains(id) {
-            issues.push(ValidationIssue::UnexpectedId(*id));
-        }
-    }
-
-    for id in expected_ids {
-        if let Some(ko_raw) = by_id.get(id) {
-            let ko = ko_raw.trim().to_string();
-            if ko.is_empty() {
-                issues.push(ValidationIssue::EmptyTranslation(*id));
-                continue;
-            }
-            if has_japanese_kana(&ko) {
-                issues.push(ValidationIssue::JapaneseRemains {
-                    id: *id,
-                    text: ko.clone(),
-                });
-            }
-            if has_chinese_mix(&ko) {
-                issues.push(ValidationIssue::ChineseMix {
-                    id: *id,
-                    text: ko.clone(),
-                });
-            }
-            let jp_for_limit = if jp_aware {
-                jp_by_id.get(id).map(String::as_str).unwrap_or(" ")
-            } else {
-                " " // 1 char => floor limit 80
-            };
-            if let Some(issue) = validate_length(*id, &ko, jp_for_limit) {
-                issues.push(issue);
-            }
-            if is_refusal_or_explanation(&ko) {
-                issues.push(ValidationIssue::RefusalOrExplanation {
-                    id: *id,
-                    text: ko.clone(),
-                });
+    if report_unexpected {
+        for id in by_id.keys() {
+            if !requested_set.contains(id) {
+                issues.push(ValidationIssue::UnexpectedId(*id));
             }
         }
     }
 
-    if !issues.is_empty() {
-        let mut uniq: Vec<ValidationIssue> = Vec::new();
-        for issue in issues {
-            if !uniq.contains(&issue) {
-                uniq.push(issue);
-            }
+    let mut accepted: std::collections::BTreeMap<i64, String> =
+        std::collections::BTreeMap::new();
+    for id in requested_ids {
+        let Some(ko_raw) = by_id.get(id) else {
+            continue;
+        };
+        let mut bad = duplicated.contains(id);
+        let ko = ko_raw.trim().to_string();
+        if ko.is_empty() {
+            issues.push(ValidationIssue::EmptyTranslation(*id));
+            continue;
         }
-        return Err(uniq);
-    }
-
-    let mut out: Vec<Translation> = Vec::with_capacity(expected_ids.len());
-    for id in expected_ids {
-        if let Some(ko_raw) = by_id.get(id) {
-            out.push(Translation {
+        if has_japanese_kana(&ko) {
+            issues.push(ValidationIssue::JapaneseRemains {
                 id: *id,
-                ko: ko_raw.trim().to_string(),
+                text: ko.clone(),
             });
+            bad = true;
+        }
+        if has_chinese_mix(&ko) {
+            issues.push(ValidationIssue::ChineseMix {
+                id: *id,
+                text: ko.clone(),
+            });
+            bad = true;
+        }
+        // 1 char => floor limit 80 when the JP text is unknown.
+        let jp_for_limit = jp_by_id.get(id).map(String::as_str).unwrap_or(" ");
+        if let Some(issue) = validate_length(*id, &ko, jp_for_limit) {
+            issues.push(issue);
+            bad = true;
+        }
+        if is_refusal_or_explanation(&ko) {
+            issues.push(ValidationIssue::RefusalOrExplanation {
+                id: *id,
+                text: ko.clone(),
+            });
+            bad = true;
+        }
+        if !bad {
+            accepted.insert(*id, ko);
         }
     }
-    Ok(out)
+
+    let mut uniq: Vec<ValidationIssue> = Vec::new();
+    for issue in issues {
+        if !uniq.contains(&issue) {
+            uniq.push(issue);
+        }
+    }
+    PartialValidation {
+        accepted,
+        issues: uniq,
+    }
 }
 
 /// JP-aware length validation used by `translate_page`.

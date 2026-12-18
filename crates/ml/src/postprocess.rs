@@ -387,6 +387,29 @@ fn occupied_row_bands(
     bands
 }
 
+/// Inclusive x range `[min_x, max_x)` of non-zero mask pixels in rows
+/// `[y1, y2)` inside the column window `[x1, x2)`, or `None` when the window
+/// has no mask pixel in those rows.
+fn occupied_x_range(
+    mask: &GrayImage,
+    x1: u32,
+    x2: u32,
+    y1: u32,
+    y2: u32,
+) -> Option<(u32, u32)> {
+    let mut min_x = u32::MAX;
+    let mut max_x = 0u32;
+    for y in y1..y2 {
+        for x in x1..x2 {
+            if mask.get_pixel(x, y)[0] > 0 {
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+            }
+        }
+    }
+    (min_x != u32::MAX).then_some((min_x, max_x + 1))
+}
+
 /// Split tall vertical strips at empty mask row gaps.
 ///
 /// A tall strip (much taller than wide) can hold several stacked bubbles that
@@ -395,8 +418,9 @@ fn occupied_row_bands(
 ///
 /// - Only boxes with `height > width * 2` and `height >= 200` are considered.
 /// - Empty row runs shorter than `max(24, width * 0.12)` are not split points.
-/// - Each piece keeps the (page-clamped) original x range, is tight to its mask
-///   rows, and pieces shorter than 16px are dropped.
+/// - Each piece is tight to its band's mask rows and to the columns that band
+///   actually occupies (`min..=max` non-zero x, so the width is at least 1px),
+///   clamped to the page; pieces shorter than 16px are dropped.
 /// - A tall box with no mask rows at all is dropped; other boxes pass through.
 /// - The result is sorted in manga reading order.
 pub fn split_tall_regions(regions: Vec<TextRegion>, mask: &GrayImage) -> Vec<TextRegion> {
@@ -427,8 +451,18 @@ pub fn split_tall_regions(regions: Vec<TextRegion>, mask: &GrayImage) -> Vec<Tex
         }
         for (band_y1, band_y2) in bands {
             if (band_y2 - band_y1) as f32 >= SPLIT_MIN_PIECE_HEIGHT {
+                // Tighten x to the columns this band occupies: a stacked bubble
+                // is usually narrower than the whole strip, and an oversized box
+                // lets rendered Korean spill over the bubble border.
+                let (band_x1, band_x2) =
+                    occupied_x_range(mask, x1, x2, band_y1, band_y2).unwrap_or((x1, x2));
                 out.push(TextRegion {
-                    bbox: BBox::new(x1 as f32, band_y1 as f32, x2 as f32, band_y2 as f32),
+                    bbox: BBox::new(
+                        band_x1 as f32,
+                        band_y1 as f32,
+                        band_x2 as f32,
+                        band_y2 as f32,
+                    ),
                     class: r.class,
                     confidence: r.confidence,
                 });
@@ -842,6 +876,63 @@ mod tests {
         let out = split_tall_regions(vec![strip], &mask);
         assert_eq!(out.len(), 1, "tiny pieces are dropped: {out:?}");
         assert_eq!(out[0].bbox, BBox::new(10.0, 100.0, 190.0, 400.0));
+    }
+
+    #[test]
+    fn split_tall_regions_tightens_each_band_x_to_its_mask() {
+        // The two bands occupy different x columns: each piece must take the
+        // x range of its own band, not the whole strip.
+        let mask = band_mask(200, 800, &[(20, 100, 120, 300), (60, 500, 90, 700)]);
+        let strip = text_region(10.0, 80.0, 190.0, 750.0, RegionClass::Speech, 0.9);
+        let out = split_tall_regions(vec![strip], &mask);
+        assert_eq!(out.len(), 2, "two bands must split: {out:?}");
+        assert_eq!(out[0].bbox, BBox::new(20.0, 100.0, 120.0, 300.0));
+        assert_eq!(out[1].bbox, BBox::new(60.0, 500.0, 90.0, 700.0));
+    }
+
+    #[test]
+    fn split_tall_regions_band_x_covers_every_mask_pixel() {
+        // Ragged bands: the x occupancy differs row by row, so the tight box
+        // is the union of the band's columns and still contains every pixel.
+        let mask = band_mask(
+            200,
+            800,
+            &[
+                (30, 100, 50, 160),
+                (70, 140, 90, 200),
+                (40, 400, 60, 450),
+                (80, 430, 100, 480),
+            ],
+        );
+        let strip = text_region(10.0, 80.0, 190.0, 500.0, RegionClass::Speech, 0.9);
+        let out = split_tall_regions(vec![strip], &mask);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(out[0].bbox, BBox::new(30.0, 100.0, 90.0, 200.0));
+        assert_eq!(out[1].bbox, BBox::new(40.0, 400.0, 100.0, 480.0));
+        for (x, y, pixel) in mask.enumerate_pixels() {
+            if pixel[0] == 0 {
+                continue;
+            }
+            let piece = out
+                .iter()
+                .find(|r| (r.bbox.y1..r.bbox.y2).contains(&(y as f32)))
+                .unwrap_or_else(|| panic!("no piece covers mask row {y}"));
+            assert!(
+                (piece.bbox.x1..piece.bbox.x2).contains(&(x as f32)),
+                "piece {:?} misses mask pixel ({x},{y})",
+                piece.bbox
+            );
+        }
+    }
+
+    #[test]
+    fn split_tall_regions_single_column_band_keeps_min_width() {
+        let mask = band_mask(200, 800, &[(50, 100, 51, 200), (50, 400, 51, 500)]);
+        let strip = text_region(10.0, 80.0, 190.0, 600.0, RegionClass::Speech, 0.9);
+        let out = split_tall_regions(vec![strip], &mask);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(out[0].bbox, BBox::new(50.0, 100.0, 51.0, 200.0));
+        assert_eq!(out[1].bbox, BBox::new(50.0, 400.0, 51.0, 500.0));
     }
 
     #[test]

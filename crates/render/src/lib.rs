@@ -3,6 +3,7 @@
 mod document;
 mod error;
 mod export;
+mod layout;
 mod render;
 mod types;
 

@@ -184,12 +184,20 @@ pub fn render_cache_key_for(
     }
     let regions_version = sha256_hex_str(&material);
     let defaults = translate_jap_render::RenderOptions::default();
+    // Bump the layout revision whenever rendering/layout behavior changes so
+    // previously rendered pages are not served from stale render caches.
+    const RENDER_LAYOUT_REVISION: &str = "render-fit-v2";
     let style_version = sha256_hex_str(&format!(
-        "{}:{}:{}:{}",
+        "{}:{}:{}:{}:{}:{}:{}:{}:{}",
+        RENDER_LAYOUT_REVISION,
         font_path.display(),
         defaults.default_font_size,
         defaults.min_font_size,
-        defaults.max_font_size
+        defaults.readable_min_font_size,
+        defaults.max_font_size,
+        defaults.line_height_scale,
+        defaults.padding,
+        defaults.font_family
     ));
     render_cache_key(page_id, &regions_version, &style_version)
 }
@@ -444,6 +452,65 @@ fn translatable_boxes(regions: &[Region]) -> Vec<BBox> {
         })
         .map(|r| r.bbox)
         .collect()
+}
+
+/// Longest run of `ー` kept as-is: an emphatic long vowel is short.
+const OCR_MAX_LONG_VOWEL_RUN: usize = 4;
+/// Longest run of `.` kept as-is: six dots is an intended ellipsis.
+const OCR_MAX_DOT_RUN: usize = 6;
+/// Longest run of `・` kept as-is: three is an intended pause mark.
+const OCR_MAX_MIDDLE_DOT_RUN: usize = 3;
+/// Longest run of `…` kept as-is.
+const OCR_MAX_ELLIPSIS_RUN: usize = 3;
+
+/// Normalize raw OCR text before it is stored, translated or rendered.
+///
+/// Rules (conservative: only pure repetition and invisible characters are
+/// touched, everything else is preserved as-is):
+/// - zero-width characters (U+200B, U+200C, U+200D, U+2060, U+FEFF) are
+///   removed and leading/trailing whitespace is trimmed;
+/// - a run of `ー` longer than 4 collapses to 2. Manga OCR often reads a whole
+///   vertical column of long-vowel marks (`時には夜になってからも` + 188 `ー`);
+/// - a run of `.` longer than 6 collapses to 6, `・` longer than 3 to 3 and
+///   `…` longer than 3 to 3.
+///
+/// Intended text is left untouched: `いったい......`, `あ......ああ...っ`,
+/// `はっ`, `ママ♪`, `33`, `A1`, `け・・・元気`, `ジェーン・ドウ`.
+fn normalize_ocr_text(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}' | '\u{feff}'))
+        .collect();
+    let mut out = String::with_capacity(cleaned.len());
+    let mut chars = cleaned.chars().peekable();
+    while let Some(c) = chars.next() {
+        let mut run = 1usize;
+        while chars.peek() == Some(&c) {
+            chars.next();
+            run += 1;
+        }
+        let (cap, kept) = match c {
+            'ー' => (OCR_MAX_LONG_VOWEL_RUN, 2),
+            '.' => (OCR_MAX_DOT_RUN, OCR_MAX_DOT_RUN),
+            '・' => (OCR_MAX_MIDDLE_DOT_RUN, OCR_MAX_MIDDLE_DOT_RUN),
+            '…' => (OCR_MAX_ELLIPSIS_RUN, OCR_MAX_ELLIPSIS_RUN),
+            _ => (usize::MAX, run),
+        };
+        for _ in 0..if run > cap { kept } else { run } {
+            out.push(c);
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Whether OCR text holds any translatable character.
+///
+/// Letters and digits count (kana, kanji, Latin, digits); punctuation alone
+/// does not, and neither does the prolonged sound mark `ー` on its own, so
+/// `'・・・・・・・・'`, `'...'`, `'……'` and `'~~~'` are filtered out while
+/// `'っ'`, `'33'` and `'A1'` are kept.
+fn has_translatable_chars(s: &str) -> bool {
+    s.chars().any(|c| c.is_alphanumeric() && c != 'ー')
 }
 
 /// Restrict `mask` to `boxes` expanded by `pad` (clamped to the page), keeping
@@ -762,20 +829,33 @@ impl PageEngine {
         }
         for (pos, region) in regions.iter_mut().enumerate() {
             if let Some(text) = jp_by_pos.get(&pos) {
-                let trimmed = text.trim();
-                let jp = if trimmed.is_empty() {
+                let normalized = normalize_ocr_text(text);
+                let jp = if normalized.is_empty() {
                     None
                 } else {
-                    Some(trimmed.to_string())
+                    Some(normalized)
                 };
+                // Symbol-only OCR output has nothing to translate: drop the
+                // Japanese text (and any stale Korean) so the region is skipped
+                // by translation, render and mask scoping. The original symbols
+                // stay untouched on the page because inpainting never covers it.
+                let symbol_only = jp
+                    .as_deref()
+                    .map(|s| !has_translatable_chars(s))
+                    .unwrap_or(false);
+                let jp = if symbol_only { None } else { jp };
                 store.update_region(
                     &region.id,
                     &RegionPatch {
                         jp: Some(jp.clone()),
+                        ko: symbol_only.then_some(None),
                         ..Default::default()
                     },
                 )?;
                 region.jp = jp;
+                if symbol_only {
+                    region.ko = None;
+                }
             }
         }
         store.update_page_status(page_id, PageStatus::OcrDone, None)?;
@@ -2434,6 +2514,70 @@ mod tests {
         assert_eq!(translatable_boxes(&[japanese.clone()]), vec![japanese.bbox]);
     }
 
+    // --- OCR text cleanup: repeated marks and symbol-only regions ---
+
+    #[test]
+    fn normalize_ocr_text_collapses_repeated_long_vowel_mark() {
+        // p3 r7: the trailing ー column OCR'd as a 195-char run that buried
+        // the actual sentence.
+        let raw = format!("時には夜になってからも{}", "ー".repeat(195));
+        let out = normalize_ocr_text(&raw);
+        assert_eq!(out, "時には夜になってからもーー");
+        assert!(out.chars().count() < raw.chars().count() / 10);
+    }
+
+    #[test]
+    fn normalize_ocr_text_preserves_intended_text() {
+        // Ellipses, small kana, symbols, numbers and Latin must survive.
+        for s in [
+            "いったい......",
+            "あ......ああ...っ",
+            "はっ",
+            "ママ♪",
+            "33",
+            "A1",
+            "け・・・元気",
+            "……",
+            "ジェーン・ドウ",
+        ] {
+            assert_eq!(normalize_ocr_text(s), s, "must stay unchanged: {s:?}");
+        }
+    }
+
+    #[test]
+    fn normalize_ocr_text_caps_very_long_repeats() {
+        // 100+ copies of one mark are OCR noise, but a <=6 dot ellipsis is not.
+        assert_eq!(normalize_ocr_text(&".".repeat(120)), "......");
+        assert_eq!(normalize_ocr_text(&"ー".repeat(120)), "ーー");
+        assert_eq!(normalize_ocr_text(&"・".repeat(40)), "・・・");
+        assert_eq!(normalize_ocr_text(&"…".repeat(10)), "………");
+        assert_eq!(normalize_ocr_text("............っ"), "......っ");
+        assert_eq!(normalize_ocr_text("あ......ああ...っ"), "あ......ああ...っ");
+    }
+
+    #[test]
+    fn normalize_ocr_text_strips_zero_width_and_trims() {
+        assert_eq!(
+            normalize_ocr_text("\u{200b}  こんにちは\u{3000}\u{feff}"),
+            "こんにちは"
+        );
+        assert_eq!(normalize_ocr_text(" \u{200d}\t\n"), "");
+        assert_eq!(normalize_ocr_text(""), "");
+    }
+
+    #[test]
+    fn symbol_only_ocr_text_is_not_translatable() {
+        for s in ["・・・・・・・・", "...", "……", "~~~", "!", "ーー", "♪"] {
+            assert!(
+                !has_translatable_chars(s),
+                "{s:?} has no translatable character"
+            );
+        }
+        for s in ["っ", "33", "A1", "こんにちは", "ママ♪", "漢字"] {
+            assert!(has_translatable_chars(s), "{s:?} must stay translatable");
+        }
+    }
+
     #[test]
     fn scope_mask_keeps_author_text_outside_the_numbered_region() {
         // p33-like: the raw detector mask covers the whole author note but
@@ -2733,6 +2877,115 @@ mod tests {
         assert!(
             regions.iter().all(|r| r.confidence.is_none()),
             "cached confidence option must be preserved"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[tokio::test]
+    async fn process_page_skips_symbol_only_ocr_region() {
+        // Wiring check: a region whose OCR text is only punctuation must not
+        // reach the LLM, the renderer or the scoped inpaint mask, while the
+        // real text region next to it keeps working.
+        let (engine, store, cfg) = deferred_engine("symbolonly");
+        let book = store.create_book("Symbol Only", None).unwrap();
+        let rel = format!("books/{}/pages/000.png", book.id);
+        let abs = cfg.resolve_data_path(&rel);
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        let img = image::RgbImage::from_pixel(40, 40, image::Rgb([200, 30, 30]));
+        let mut buf = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(&abs, &buf).unwrap();
+        let sha = sha256_hex(&buf);
+        let page = store.insert_page_parts(&book.id, 0, &rel, 40, 40).unwrap();
+
+        let mask = filled_mask(40, 40, &[(2, 2, 20, 20), (22, 22, 38, 38)]);
+        let masks_dir = cfg.cache_dir().join("masks");
+        std::fs::create_dir_all(&masks_dir).unwrap();
+        mask.save_with_format(
+            masks_dir.join(format!("{sha}.png")),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        let text_bbox = BBox::new(2.0, 2.0, 20.0, 20.0);
+        let symbol_bbox = BBox::new(22.0, 22.0, 38.0, 38.0);
+        let detect = serialize_detect_cache(
+            &[
+                CachedRegion {
+                    bbox: text_bbox,
+                    class: RegionClass::Speech,
+                    confidence: None,
+                },
+                CachedRegion {
+                    bbox: symbol_bbox,
+                    class: RegionClass::Speech,
+                    confidence: None,
+                },
+            ],
+            "maskhash",
+            &format!("cache/masks/{sha}.png"),
+        );
+        store.cache_put(&detect_cache_key(&sha), &detect).unwrap();
+        store
+            .cache_put(
+                &ocr_cache_key(&sha, &text_bbox.pad(4.0, 40.0, 40.0)),
+                "こんにちは",
+            )
+            .unwrap();
+        store
+            .cache_put(
+                &ocr_cache_key(&sha, &symbol_bbox.pad(4.0, 40.0, 40.0)),
+                "・・・・・・・・",
+            )
+            .unwrap();
+        // Only the real text region is sent to the LLM; its answer is cached.
+        let input = llm::PageInput {
+            regions: vec![llm::RegionInput {
+                id: 0,
+                jp: "こんにちは".to_string(),
+                class: "speech".to_string(),
+            }],
+            glossary: vec![],
+            previous: vec![],
+        };
+        let key = llm::cache_key(&cfg.ollama_model, &input);
+        store
+            .cache_put(
+                &key,
+                &serialize_translations(&[(0, "안녕하세요".to_string())]),
+            )
+            .unwrap();
+
+        let opts = PageOptions {
+            skip_inpaint: true,
+            ..Default::default()
+        };
+        let err = engine
+            .process_page(&page.id, &opts, &CancellationToken::new())
+            .await;
+        assert!(
+            err.is_err(),
+            "expected the missing font to fail render: {err:?}"
+        );
+
+        let regions = store.list_regions(&page.id).unwrap();
+        assert_eq!(regions.len(), 2, "{regions:?}");
+        let real = regions.iter().find(|r| r.bbox == text_bbox).unwrap();
+        assert_eq!(real.jp.as_deref(), Some("こんにちは"));
+        assert_eq!(real.ko.as_deref(), Some("안녕하세요"));
+        let symbol = regions.iter().find(|r| r.bbox == symbol_bbox).unwrap();
+        assert_eq!(symbol.jp, None, "symbol-only OCR text must be dropped");
+        assert_eq!(symbol.ko, None, "nothing may be rendered for it");
+
+        // Inpainting stays scoped to the region that was actually translated.
+        let scoped = scope_mask_to_regions(&mask, &[text_bbox], MASK_SCOPE_PAD);
+        assert!(
+            clean_cache_path(&cfg, &sha, &scoped).is_file(),
+            "clean cache must be keyed by the scoped mask"
+        );
+        assert!(
+            !clean_cache_path(&cfg, &sha, &mask).is_file(),
+            "the symbol-only region must not widen the clean mask"
         );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

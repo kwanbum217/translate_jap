@@ -65,8 +65,14 @@ fn render_real_korean_text_produces_dark_pixels_inside_bbox() {
         }
     }
 
-    assert!(dark_inside > 50, "expected rendered glyph pixels inside bbox, got {dark_inside}");
-    assert_eq!(non_white_outside, 0, "pixels outside bbox should remain untouched");
+    assert!(
+        dark_inside > 50,
+        "expected rendered glyph pixels inside bbox, got {dark_inside}"
+    );
+    assert_eq!(
+        non_white_outside, 0,
+        "pixels outside bbox should remain untouched"
+    );
 }
 
 #[test]
@@ -89,17 +95,26 @@ fn auto_fit_shrinks_long_text_to_fit_bbox() {
         .filter(|(i, p)| {
             let x = (*i as u32) % out.width();
             let y = (*i as u32) / out.width();
-            let inside = (x as f32) >= bbox.x1 && (x as f32) < bbox.x2 && (y as f32) >= bbox.y1 && (y as f32) < bbox.y2;
+            let inside = (x as f32) >= bbox.x1
+                && (x as f32) < bbox.x2
+                && (y as f32) >= bbox.y1
+                && (y as f32) < bbox.y2;
             inside && p.0[0] < 140
         })
         .count();
-    assert!(dark_inside > 50, "long text should still render, dark_inside={dark_inside}");
+    assert!(
+        dark_inside > 50,
+        "long text should still render, dark_inside={dark_inside}"
+    );
 
     // Should not bleed outside bbox.
     let mut outside = 0usize;
     for y in 0..out.height() {
         for x in 0..out.width() {
-            let inside = (x as f32) >= bbox.x1 && (x as f32) < bbox.x2 && (y as f32) >= bbox.y1 && (y as f32) < bbox.y2;
+            let inside = (x as f32) >= bbox.x1
+                && (x as f32) < bbox.x2
+                && (y as f32) >= bbox.y1
+                && (y as f32) < bbox.y2;
             if !inside && out.get_pixel(x, y).0 != [255, 255, 255] {
                 outside += 1;
             }
@@ -229,7 +244,10 @@ fn explicit_font_size_shrinks_when_too_large() {
         .filter(|(i, p)| {
             let x = (*i as u32) % out.width();
             let y = (*i as u32) / out.width();
-            let inside = (x as f32) >= bbox.x1 && (x as f32) < bbox.x2 && (y as f32) >= bbox.y1 && (y as f32) < bbox.y2;
+            let inside = (x as f32) >= bbox.x1
+                && (x as f32) < bbox.x2
+                && (y as f32) >= bbox.y1
+                && (y as f32) < bbox.y2;
             inside && p.0[0] < 140
         })
         .count();
@@ -240,7 +258,10 @@ fn explicit_font_size_shrinks_when_too_large() {
         .filter(|(i, p)| {
             let x = (*i as u32) % out.width();
             let y = (*i as u32) / out.width();
-            let inside = (x as f32) >= bbox.x1 && (x as f32) < bbox.x2 && (y as f32) >= bbox.y1 && (y as f32) < bbox.y2;
+            let inside = (x as f32) >= bbox.x1
+                && (x as f32) < bbox.x2
+                && (y as f32) >= bbox.y1
+                && (y as f32) < bbox.y2;
             !inside && p.0 != [255, 255, 255]
         })
         .count();
@@ -285,7 +306,10 @@ fn export_cbz_creates_parent_dirs() {
 #[test]
 fn render_options_default_matches_contract() {
     let d = RenderOptions::default();
-    assert_eq!(d.font_path, PathBuf::from("assets/fonts/NotoSansKR-Variable.ttf"));
+    assert_eq!(
+        d.font_path,
+        PathBuf::from("assets/fonts/NotoSansKR-Variable.ttf")
+    );
     assert_eq!(d.font_family, "Noto Sans KR");
     assert_eq!(d.default_font_size, 40.0);
     assert_eq!(d.min_font_size, 10.0);
@@ -396,7 +420,10 @@ fn html_uses_design_system_tokens_and_no_decorative_effects() {
     assert!(html.contains("17px"), "body font size 17px");
     assert!(html.contains("1.47"), "body line-height 1.47");
     assert!(html.contains("#0066cc"), "Action Blue link color");
-    assert!(html.contains("border-radius: 18px"), "utility card radius 18px");
+    assert!(
+        html.contains("border-radius: 18px"),
+        "utility card radius 18px"
+    );
     assert!(html.contains("#e0e0e0"), "hairline border color");
 
     // Forbidden decorative effects / old tokens
@@ -404,7 +431,10 @@ fn html_uses_design_system_tokens_and_no_decorative_effects() {
     assert!(!lower.contains("gradient"), "no decorative gradients");
     assert!(!lower.contains("box-shadow"), "no shadows");
     assert!(!lower.contains("text-shadow"), "no shadows");
-    assert!(!lower.contains("color-scheme"), "should not declare color-scheme dark toggle");
+    assert!(
+        !lower.contains("color-scheme"),
+        "should not declare color-scheme dark toggle"
+    );
 
     // Preserve essentials
     assert!(html.contains("<!doctype html>"));
@@ -415,3 +445,90 @@ fn html_uses_design_system_tokens_and_no_decorative_effects() {
     assert!(html.contains("Source:") == false); // no source in this doc
 }
 
+#[test]
+fn render_options_expose_a_readable_font_floor() {
+    let d = RenderOptions::default();
+    // Existing contract values are unchanged.
+    assert_eq!(d.min_font_size, 10.0);
+    assert_eq!(d.padding, 4.0);
+    // New: a preferred readability floor above the hard minimum.
+    assert_eq!(d.readable_min_font_size, 13.0);
+}
+
+fn dark_ink(img: &RgbImage) -> (usize, Option<(u32, u32, u32, u32)>) {
+    let mut count = 0usize;
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (u32::MAX, u32::MAX, 0, 0);
+    for (x, y, p) in img.enumerate_pixels() {
+        if p.0[0] < 140 && p.0[1] < 140 && p.0[2] < 140 {
+            count += 1;
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+    }
+    let bounds = (count > 0).then_some((min_x, min_y, max_x, max_y));
+    (count, bounds)
+}
+
+#[test]
+fn tiny_region_is_grown_to_a_readable_size() {
+    let bg = RgbImage::from_pixel(200, 120, Rgb([255, 255, 255]));
+    // A small SFX bubble: at the hard minimum font size this box cannot hold
+    // the glyph without clipping it to a few pixels.
+    let bbox = BBox::new(20.0, 20.0, 32.0, 28.0);
+    let regions = vec![RenderRegion {
+        bbox,
+        ko: "쾅".to_string(),
+        class: RegionClass::Other,
+        font_size: None,
+        bold: None,
+    }];
+    let out = render_page(&bg, &regions, &opts()).expect("render");
+    let (dark, bounds) = dark_ink(&out);
+
+    let (_, min_y, _, max_y) = bounds.expect("tiny region should still render glyphs");
+    assert!(
+        dark >= 40,
+        "tiny region should render a readable amount of ink, got {dark} dark pixels"
+    );
+    assert!(
+        max_y - min_y + 1 >= 8,
+        "tiny region glyph should be at least 8px tall, got {}",
+        max_y - min_y + 1
+    );
+
+    // Never paint outside the page.
+    for (x, y, p) in out.enumerate_pixels() {
+        if p.0 != [255, 255, 255] {
+            assert!(x < out.width() && y < out.height());
+        }
+    }
+}
+
+#[test]
+fn narrow_region_at_page_edge_is_grown_inward_instead_of_clipped() {
+    let bg = RgbImage::from_pixel(200, 160, Rgb([255, 255, 255]));
+    // Flush against the right page edge: the box alone is too narrow for one
+    // glyph, so the renderer has to grow it toward the free space on the left.
+    let bbox = BBox::new(188.0, 40.0, 200.0, 140.0);
+    let regions = vec![RenderRegion {
+        bbox,
+        ko: "아주 좁은 말풍선".to_string(),
+        class: RegionClass::Speech,
+        font_size: None,
+        bold: None,
+    }];
+    let out = render_page(&bg, &regions, &opts()).expect("render");
+    let (dark, _) = dark_ink(&out);
+    assert!(dark > 50, "expected text to render, got {dark} dark pixels");
+
+    // Glyphs must not be cut off by the page edge: the last column stays clean.
+    let last_col_ink = (0..out.height())
+        .filter(|&y| out.get_pixel(out.width() - 1, y).0 != [255, 255, 255])
+        .count();
+    assert_eq!(
+        last_col_ink, 0,
+        "text is clipped at the page edge ({last_col_ink} inked pixels in the last column)"
+    );
+}

@@ -28,8 +28,14 @@ pub struct RenderOptions {
     pub font_family: String,
     /// Default font size in pixels when a region has no explicit size.
     pub default_font_size: f32,
-    /// Minimum font size when auto-fitting.
+    /// Minimum font size when auto-fitting. This is a hard floor: text is
+    /// drawn at this size even if it then overflows.
     pub min_font_size: f32,
+    /// Preferred readability floor. The renderer keeps text at or above this
+    /// size when it can, growing a small region into free space around it to
+    /// make room, and only shrinks below it (down to `min_font_size`) when the
+    /// region cannot be grown enough.
+    pub readable_min_font_size: f32,
     /// Maximum font size when auto-fitting.
     pub max_font_size: f32,
     /// Line height multiplier relative to font size.
@@ -49,6 +55,7 @@ impl Default for RenderOptions {
             font_family: "Noto Sans KR".to_string(),
             default_font_size: 40.0,
             min_font_size: 10.0,
+            readable_min_font_size: 13.0,
             max_font_size: 72.0,
             line_height_scale: 1.15,
             padding: 4.0,

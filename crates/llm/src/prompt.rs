@@ -80,6 +80,52 @@ pub fn build_messages(input: &PageInput) -> Vec<ChatMessage> {
     ]
 }
 
+/// Build chat messages for a partial retranslation request.
+///
+/// Only the regions in `ids` are listed, so the prompt does not repeat the
+/// source text of ids that already validated. `problem_lines` carries one
+/// pre-formatted, concise fix hint per validation issue (for example
+/// `id 8: "的请求......" 에 한자가 섞여 있다(문제 문자: 的, 请). ...`). The system
+/// message is the same fixed prompt as a full-page request.
+pub(crate) fn build_partial_messages(
+    input: &PageInput,
+    ids: &[i64],
+    problem_lines: &[String],
+) -> Vec<ChatMessage> {
+    let mut user = String::from(
+        "[부분 재번역]\n이미 검증된 항목은 다시 출력하지 말고, 아래 대상 id만 한국어로 다시 번역하라.\n\n[대상]\n",
+    );
+    let targets: Vec<PromptRegion<'_>> = input
+        .regions
+        .iter()
+        .filter(|r| ids.contains(&r.id))
+        .map(|r| PromptRegion {
+            id: r.id,
+            class: r.class.as_str(),
+            jp: r.jp.as_str(),
+        })
+        .collect();
+    user.push_str(&serde_json::to_string(&targets).unwrap_or_else(|_| "[]".to_string()));
+
+    if !problem_lines.is_empty() {
+        user.push_str("\n\n[이전 번역과 문제]\n");
+        for line in problem_lines {
+            user.push_str("- ");
+            user.push_str(line);
+            user.push('\n');
+        }
+    }
+
+    user.push_str(
+        "\n[규칙]\n- 위 대상 id만 포함한 {\"translations\":[{\"id\":0,\"ko\":\"...\"}]} JSON 객체 하나만 출력하라.\n- 가나/한자/중국어를 남기지 말고, 빈 번역을 쓰지 말고, 설명/코드펜스를 쓰지 마라.\n",
+    );
+
+    vec![
+        ChatMessage::system(system_prompt()),
+        ChatMessage::user(user),
+    ]
+}
+
 #[derive(serde::Serialize)]
 struct PromptRegion<'a> {
     id: i64,

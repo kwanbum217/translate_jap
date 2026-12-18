@@ -154,9 +154,10 @@ pub enum ValidationIssue { InvalidJson(String), MissingId(i64), UnexpectedId(i64
 /// 응답(content)을 파싱/검증하여 Translation 목록 반환. 실패 시 모든 이슈 Vec.
 pub fn validate_response(content: &str, expected_ids: &[i64]) -> Result<Vec<Translation>, Vec<ValidationIssue>>;
 
-/// 페이지 번역: build_messages → chat(format=schema) → validate. 실패 시 최대 2회 재시도(총 3회 시도): 1차 temperature 0.1, 2차 0.3, 매 실패마다 최신 raw와 교정 메시지 누적.
+/// 페이지 번역: build_messages → chat(format=schema) → validate.
+/// 실패 시 최대 2회 재시도(총 3회 시도, temperature 0.2→0.1→0.3): 첫 실패에서 유효한 id는 유지하고 **문제 id만 부분 재번역**(같은 시스템 프롬프트 + 대상 id/이전 문제/규칙, 응답은 요청 id만 병합, 요청 밖 id 무시)해 재검증한다. InvalidJson 등으로 유효 id가 없으면 기존 전체 페이지 교정 재시도로 폴백.
 /// 페이지 출력 예산 num_predict = max(config, 4096), num_ctx(8192)로 상한.
-/// 최종 실패 시 LlmError::Validation { attempts: 3, issues, raw } 반환. 성공 시 attempts(1~3).
+/// 최종 실패 시 LlmError::Validation { attempts: 3, issues(남은 문제), raw } 반환. 성공 시 attempts(1~3), translations는 입력 id 순서 전체.
 pub async fn translate_page(client: &OllamaClient, input: &PageInput) -> Result<TranslateOutcome, LlmError>;
 ```
 
@@ -214,6 +215,7 @@ pub struct TextRegion { pub bbox: BBox, pub class: RegionClass, pub confidence: 
 pub fn group_and_order(regions: Vec<DetectedRegion>, width: u32, height: u32) -> Vec<TextRegion>;
 /// Detector가 세로로 적층된 말풍선을 한 tall strip(height > width*2 && height>=200)으로 모은 경우,
 /// bbox 내부 마스크의 y-row 투영에서 빈 행 구간(>= max(24, width*0.12))을 분할 경계로 사용해 별도 텍스트 블록으로 나눈다(16px 미만 조각·마스크 없는 tall 박스는 드롭, 결과는 만화 읽기 순서).
+/// 분할된 각 밴드의 bbox x는 그 밴드의 마스크가 점유한 x 열(min..max, 최소 폭 1px)로 타이트하게 조정된다.
 pub fn split_tall_regions(regions: Vec<TextRegion>, mask: &GrayImage) -> Vec<TextRegion>;
 
 pub struct MangaOcr { ... } // Send + Sync. 내부 decoder 세션 풀(기본 4개, env TRANSLATE_JAP_OCR_POOL 로 조정 가능)로 병렬 recognize 지원.
@@ -260,13 +262,13 @@ pub type Result<T> = std::result::Result<T, RenderError>;
 #[derive(Debug, Clone)]
 pub struct RenderRegion { pub bbox: BBox, pub ko: String, pub class: RegionClass, pub font_size: Option<f32>, pub bold: Option<bool> }
 #[derive(Debug, Clone)]
-pub struct RenderOptions { pub font_path: PathBuf, pub font_family: String /*"Noto Sans KR"*/, pub default_font_size: f32 /*40.0*/, pub min_font_size: f32 /*10.0*/, pub max_font_size: f32 /*72.0*/, pub line_height_scale: f32 /*1.15*/, pub padding: f32 /*4.0*/, pub color: [u8; 3] /*[20,20,20]*/, pub background_override: Option<[u8; 3]> /*None*/ }
+pub struct RenderOptions { pub font_path: PathBuf, pub font_family: String /*"Noto Sans KR"*/, pub default_font_size: f32 /*40.0*/, pub min_font_size: f32 /*10.0; hard floor*/, pub readable_min_font_size: f32 /*13.0; 선호 가독성 하한*/, pub max_font_size: f32 /*72.0*/, pub line_height_scale: f32 /*1.15*/, pub padding: f32 /*4.0*/, pub color: [u8; 3] /*[20,20,20]*/, pub background_override: Option<[u8; 3]> /*None*/ }
 impl Default for RenderOptions { ... font_path: "assets/fonts/NotoSansKR-Variable.ttf" ... }
 
 /// background(인페인팅된 배경) 위에 regions 의 ko 를 bbox 안에 자동 맞춤 조판하여 합성한 새 이미지 반환.
 /// - 가로쓰기, 단어/글리프 단위 줄바꿈(공백 우선, 긴 단어는 글리프 분할), 가운데 정렬, 세로 가운데 정렬.
 /// - font_size 지정 시 그 크기(그래도 bbox 넘치면 줄여서 맞춤), 없으면 bbox 에 맞는 최대 크기를 이진탐색(default_font_size 상한, min_font_size 하한; 최소 크기에서도 넘치면 min 으로 두고 잘라 그리기).
-/// - bbox 밖으로 글리프가 나가지 않게 clip. class==Sfx 도 동일하게 렌더(스타일 옵션은 추후).
+/// - 레이아웃(`layout.rs`): bbox를 페이지 안으로 클램프하고, 작은 영역은 주변 빈 공간/이웃 경계를 존중하며 제한적으로 확장(페이지 밖 금지). 가독성 하한(`readable_min_font_size`=13)을 우선 시도하고 불가피하면 `min_font_size`(10)까지 축소. 측정 높이/폭은 실제 드로잉 잉크를 포함해 일치해야 하며, 렌더 결과는 페이지/허용 영역 밖으로 나가지 않는다. class==Sfx 도 동일하게 렌더(스타일 옵션은 추후).
 /// - 폰트 파일 로드 실패 시 RenderError::Font.
 pub fn render_page(background: &RgbImage, regions: &[RenderRegion], opts: &RenderOptions) -> Result<RgbImage>;
 
@@ -331,7 +333,7 @@ cache(k TEXT PRIMARY KEY, v TEXT NOT NULL, created_at INTEGER NOT NULL);
 1. **Decode**: DB page + book 로드, 원본 파일 읽기/디코드(RGB). `decode_ms`.
 2. **Detect**: `detect_cache_key(image_sha)` 로 cache 테이블 확인 → 있으면 regions JSON + 마스크 파일(`data/cache/masks/{sha}.png`) 재사용. 없으면 `Detector::detect(conf=config.detector_conf, nms=config.detector_nms)` → `group_and_order` → 캐시 저장. 마스크는 `dilate_mask(mask, 2)` 결과를 `data/cache/masks/{image_sha}.png` 로 저장. 캐시 로드/신규 검출 공통으로 `split_tall_regions(regions, &mask)`(세로 적층 말풍선 tall strip을 마스크 y-공백으로 분할) → `filter_regions_by_mask`(bbox 내 마스크 픽셀 0인 오검출 제거) 후 OCR/upsert에 사용한다. detect 캐시 키/포맷은 그대로 둔다. `detect_ms`.
 3. **Regions upsert**: `NewRegion { idx, bbox, class, confidence }` 로 DB upsert. 기존 region id 유지 필요(편집 보존). `idx` 재할당(0..n-1).
-4. **OCR**: 각 region bbox 를 `bbox.pad(4.0, w, h)` 후 정수 크롭(경계 clamp). 캐시 키 `ocr_cache_key(image_sha, &bbox)` → 있으면 jp 재사용, 없으면 `MangaOcr::recognize` → 캐시. OCR은 region 병렬 처리(`spawn_blocking` + `rayon`/thread pool, `MangaOcr` 내부 풀 활용). 빈 문자열/공백만 → jp=None 처리하고 번역 대상에서 제외(또는 유지하되 번역 스킵). `ocr_ms`. 페이지 status `ocr_done`, `page.ocr` 이벤트(배치 실행 중이면).
+4. **OCR**: 각 region bbox 를 `bbox.pad(4.0, w, h)` 후 정수 크롭(경계 clamp). 캐시 키 `ocr_cache_key(image_sha, &bbox)` → 있으면 jp 재사용, 없으면 `MangaOcr::recognize` → 캐시(캐시에는 원문 저장). 모든 OCR 텍스트는 사용 전에 `normalize_ocr_text`로 정규화한다: 제로폭 문자 제거/트림, `ー` 연속 5개 이상→2개, `.` 연속 7개 이상→6개, `・`/`…` 연속 4개 이상→3개(그 외는 보존). 정규화 후 가나·한자·라틴·숫자가 전혀 없는 기호 전용 영역(`・・・・・・・・`, `......`, `!`, `♪`만 등)은 `jp=None`(기존 stale `ko`도 제거)으로 두어 번역·렌더·마스크 스코프에서 제외하고 원본 기호를 유지한다. OCR은 region 병렬 처리(`spawn_blocking` + `rayon`/thread pool, `MangaOcr` 내부 풀 활용). `ocr_ms`. 페이지 status `ocr_done`, `page.ocr` 이벤트(배치 실행 중이면).
 5. **Translate**: 번역 대상 regions (jp 비어있지 않은 것) → `PageInput { regions: [{id: region.idx, jp, class}], glossary: match_glossary(global+book scope, texts), previous: 이전 페이지(idx-1) regions 의 ko 마지막 최대 4줄(렌더된 텍스트만) }`. `llm::cache_key(model, &input)` → cache hit && !force 이면 사용. 아니면 `translate_page(&ollama, &input)` → cache 저장. 결과 ko 를 region.idx 로 매핑해 DB 저장. `translate_ms`. `cache_hit` bool. `page.translated` 이벤트.
 6. **Inpaint (번역과 중첩 실행)**: 검출 영역 중 detector 마스크 픽셀이 bbox 안에 0개인 영역은 OCR/번역 전에 제거한다. 인페인트 마스크는 번역 대상(jp 비공백) 영역 bbox를 6px pad로 확장한 부분만 보존하도록 스코프하며(원본 detect 마스크 파일은 유지), `clean_bg_cache_key(image_sha, scoped_mask_sha)` 로 `data/cache/clean/{key}.png` 확인. 스코프 결과가 빈 마스크면 LaMa/흰색 폴백과 캐시 저장을 생략하고 원본 유지. 없으면 `Lama::inpaint(&img, &scoped_mask)` (spawn_blocking) → 저장. PNG 인코딩/파일 쓰기 등 블로킹 I/O는 spawn_blocking으로 오프로드한다. 실패 시 fallback: 원본의 마스크 영역을 흰색(255)으로 채운 이미지로 계속 진행(경고 로그). `inpaint_ms`. 5(Translate)와 6(Inpaint)은 OCR/영역 upsert 이후 **동시에 실행**하며 페이지 상태 전이(`translated`→`rendered`)와 이벤트 순서는 유지한다. `timings.translate_ms`/`inpaint_ms`는 각 단계의 개별 실제 작업 시간, `total_ms`는 벽시계 총합.
 7. **Typeset**: `RenderRegion` 목록 (ko 비어있지 않은 regions) → `render_page(&clean_bg, &regions, &RenderOptions{font_path: config.font_path, ..Default})`. 결과를 `encode_webp` → `books/{book_id}/translated/{idx:03}.webp`, `thumbnail(…,1280)` → `thumbs/{idx:03}.webp` 저장. DB page `status=rendered`, translated_path, thumb_path, error=NULL. render cache key 를 cache 테이블에 저장. `page.rendered` 이벤트. `typeset_ms`(렌더+저장). 총 `total_ms` 로그(info!).

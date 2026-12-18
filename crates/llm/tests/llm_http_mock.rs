@@ -357,3 +357,307 @@ async fn health_invalid_version_body_sets_error() {
         .unwrap_or_default()
         .contains("version decode"));
 }
+
+// ---------------------------------------------------------------------------
+// Partial retranslation: keep validated ids, re-translate only the failed ids.
+// ---------------------------------------------------------------------------
+
+fn three_region_input() -> PageInput {
+    PageInput {
+        regions: vec![
+            RegionInput {
+                id: 0,
+                jp: "いちばんめ".to_string(),
+                class: "speech".to_string(),
+            },
+            RegionInput {
+                id: 1,
+                jp: "にばんめ".to_string(),
+                class: "speech".to_string(),
+            },
+            RegionInput {
+                id: 2,
+                jp: "さんばんめ".to_string(),
+                class: "speech".to_string(),
+            },
+        ],
+        glossary: Vec::new(),
+        previous: Vec::new(),
+    }
+}
+
+fn kos(out: &translate_jap_llm::TranslateOutcome) -> Vec<(i64, &str)> {
+    out.translations
+        .iter()
+        .map(|t| (t.id, t.ko.as_str()))
+        .collect()
+}
+
+fn issue_ids(issues: &[ValidationIssue]) -> Vec<i64> {
+    issues
+        .iter()
+        .filter_map(|i| match i {
+            ValidationIssue::MissingId(id)
+            | ValidationIssue::UnexpectedId(id)
+            | ValidationIssue::DuplicateId(id)
+            | ValidationIssue::EmptyTranslation(id)
+            | ValidationIssue::JapaneseRemains { id, .. }
+            | ValidationIssue::ChineseMix { id, .. }
+            | ValidationIssue::TooLong { id, .. }
+            | ValidationIssue::RefusalOrExplanation { id, .. } => Some(*id),
+            ValidationIssue::InvalidJson(_) => None,
+        })
+        .collect()
+}
+
+fn temp_of(raw: &common::RawRequest) -> f64 {
+    chat_body_json(raw)["options"]["temperature"]
+        .as_f64()
+        .expect("temperature")
+}
+
+#[tokio::test]
+async fn translate_page_partial_retry_merges_valid_ids_and_targets_only_failed_id() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![
+            chat_response(
+                r#"{"translations":[{"id":0,"ko":"첫째"},{"id":1,"ko":"观望정도는..."},{"id":2,"ko":"셋째"}]}"#,
+            ),
+            chat_response(r#"{"translations":[{"id":1,"ko":"둘째"}]}"#),
+        ],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let out = translate_page(&client, &three_region_input())
+        .await
+        .expect("partial retry should succeed");
+    assert_eq!(out.attempts, 2);
+    assert_eq!(kos(&out), vec![(0, "첫째"), (1, "둘째"), (2, "셋째")]);
+
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 2);
+    assert!((temp_of(&reqs[1]) - 0.1).abs() < 1e-6);
+    let joined = message_contents(&reqs[1]).join("\n");
+    assert!(joined.contains("にばんめ"), "target id source missing: {joined}");
+    assert!(
+        !joined.contains("いちばんめ") && !joined.contains("さんばんめ"),
+        "valid ids must not be repeated in the partial request: {joined}"
+    );
+    assert!(
+        joined.contains("观望정도는..."),
+        "previous bad translation missing: {joined}"
+    );
+    assert!(
+        joined.contains("한자"),
+        "issue-specific fix rule missing: {joined}"
+    );
+}
+
+#[tokio::test]
+async fn translate_page_partial_retry_twice_then_success_uses_temperature_0_3() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![
+            chat_response(
+                r#"{"translations":[{"id":0,"ko":"첫째"},{"id":1,"ko":"观望정도는..."},{"id":2,"ko":"셋째"}]}"#,
+            ),
+            chat_response(r#"{"translations":[{"id":1,"ko":"观望또..."}]}"#),
+            chat_response(r#"{"translations":[{"id":1,"ko":"둘째"}]}"#),
+        ],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let out = translate_page(&client, &three_region_input())
+        .await
+        .expect("third attempt should succeed");
+    assert_eq!(out.attempts, 3);
+    assert_eq!(kos(&out), vec![(0, "첫째"), (1, "둘째"), (2, "셋째")]);
+
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 3);
+    let temps: Vec<f64> = reqs.iter().map(temp_of).collect();
+    assert!((temps[0] - 0.2).abs() < 1e-6, "temps: {temps:?}");
+    assert!((temps[1] - 0.1).abs() < 1e-6, "temps: {temps:?}");
+    assert!((temps[2] - 0.3).abs() < 1e-6, "temps: {temps:?}");
+    let joined = message_contents(&reqs[2]).join("\n");
+    assert!(joined.contains("にばんめ"), "third request must target id 1: {joined}");
+    assert!(
+        !joined.contains("いちばんめ") && !joined.contains("さんばんめ"),
+        "third request must not repeat valid ids: {joined}"
+    );
+}
+
+#[tokio::test]
+async fn translate_page_partial_retry_exhausted_reports_only_remaining_issues() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![
+            chat_response(
+                r#"{"translations":[{"id":0,"ko":"첫째"},{"id":1,"ko":"观望정도는..."},{"id":2,"ko":"셋째"}]}"#,
+            ),
+            chat_response(r#"{"translations":[{"id":1,"ko":"观望또..."}]}"#),
+            chat_response(r#"{"translations":[{"id":1,"ko":"观望또또..."}]}"#),
+        ],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let err = translate_page(&client, &three_region_input())
+        .await
+        .expect_err("partial retries should exhaust");
+    match err {
+        LlmError::Validation {
+            attempts,
+            issues,
+            raw,
+        } => {
+            assert_eq!(attempts, 3);
+            assert_eq!(issue_ids(&issues), vec![1], "issues: {issues:?}");
+            assert!(
+                issues
+                    .iter()
+                    .all(|i| matches!(i, ValidationIssue::ChineseMix { id: 1, .. })),
+                "issues: {issues:?}"
+            );
+            assert!(raw.contains("观望또또..."));
+        }
+        other => panic!("expected LlmError::Validation, got {other:?}"),
+    }
+    assert_eq!(mock.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn translate_page_invalid_json_first_response_falls_back_to_full_page_retry() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![
+            chat_response("sorry, no json"),
+            chat_response(
+                r#"{"translations":[{"id":0,"ko":"첫째"},{"id":1,"ko":"둘째"},{"id":2,"ko":"셋째"}]}"#,
+            ),
+        ],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let out = translate_page(&client, &three_region_input())
+        .await
+        .expect("full-page fallback retry should succeed");
+    assert_eq!(out.attempts, 2);
+
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 2);
+    let contents = message_contents(&reqs[1]);
+    let joined = contents.join("\n");
+    for jp in ["いちばんめ", "にばんめ", "さんばんめ"] {
+        assert!(joined.contains(jp), "full-page fallback must repeat {jp}: {joined}");
+    }
+    assert!(
+        contents.iter().any(|c| c == "sorry, no json"),
+        "first raw response must be echoed: {contents:?}"
+    );
+    assert!(
+        joined.contains("이전 응답에 문제가 있습니다") && joined.contains("JSON 형식 오류"),
+        "corrective message missing: {joined}"
+    );
+}
+
+#[tokio::test]
+async fn translate_page_missing_id_retranslates_only_missing_id() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![
+            chat_response(r#"{"translations":[{"id":0,"ko":"첫째"},{"id":2,"ko":"셋째"}]}"#),
+            chat_response(r#"{"translations":[{"id":1,"ko":"둘째"}]}"#),
+        ],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let out = translate_page(&client, &three_region_input())
+        .await
+        .expect("missing id retry should succeed");
+    assert_eq!(out.attempts, 2);
+    assert_eq!(kos(&out), vec![(0, "첫째"), (1, "둘째"), (2, "셋째")]);
+    let joined = message_contents(&mock.requests()[1]).join("\n");
+    assert!(joined.contains("にばんめ"), "missing id source missing: {joined}");
+    assert!(
+        !joined.contains("いちばんめ") && !joined.contains("さんばんめ"),
+        "valid ids must not be repeated: {joined}"
+    );
+}
+
+#[tokio::test]
+async fn translate_page_partial_response_extra_id_is_ignored() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![
+            chat_response(
+                r#"{"translations":[{"id":0,"ko":"첫째"},{"id":1,"ko":"观望정도는..."},{"id":2,"ko":"셋째"}]}"#,
+            ),
+            chat_response(r#"{"translations":[{"id":1,"ko":"둘째"},{"id":0,"ko":"덮어쓰기"}]}"#),
+        ],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let out = translate_page(&client, &three_region_input())
+        .await
+        .expect("extra id in partial response should be ignored");
+    assert_eq!(out.attempts, 2);
+    assert_eq!(kos(&out), vec![(0, "첫째"), (1, "둘째"), (2, "셋째")]);
+}
+
+#[tokio::test]
+async fn translate_page_partial_response_missing_requested_id_retries_again() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![
+            chat_response(
+                r#"{"translations":[{"id":0,"ko":"첫째"},{"id":1,"ko":"观望정도는..."},{"id":2,"ko":"셋째"}]}"#,
+            ),
+            chat_response(r#"{"translations":[]}"#),
+            chat_response(r#"{"translations":[{"id":1,"ko":"둘째"}]}"#),
+        ],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let out = translate_page(&client, &three_region_input())
+        .await
+        .expect("third attempt should fill the requested id");
+    assert_eq!(out.attempts, 3);
+    assert_eq!(kos(&out), vec![(0, "첫째"), (1, "둘째"), (2, "셋째")]);
+    let joined = message_contents(&mock.requests()[2]).join("\n");
+    assert!(joined.contains("にばんめ"), "third request must target id 1: {joined}");
+}
+
+#[tokio::test]
+async fn translate_page_duplicate_id_is_retranslated() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![
+            chat_response(
+                r#"{"translations":[{"id":0,"ko":"첫째"},{"id":0,"ko":"다른"},{"id":1,"ko":"둘째"},{"id":2,"ko":"셋째"}]}"#,
+            ),
+            chat_response(r#"{"translations":[{"id":0,"ko":"첫째2"}]}"#),
+        ],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let out = translate_page(&client, &three_region_input())
+        .await
+        .expect("duplicated id should be retranslated");
+    assert_eq!(out.attempts, 2);
+    assert_eq!(kos(&out), vec![(0, "첫째2"), (1, "둘째"), (2, "셋째")]);
+    let joined = message_contents(&mock.requests()[1]).join("\n");
+    assert!(joined.contains("いちばんめ"), "duplicate id source missing: {joined}");
+    assert!(
+        !joined.contains("にばんめ") && !joined.contains("さんばんめ"),
+        "valid ids must not be repeated: {joined}"
+    );
+}
