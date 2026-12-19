@@ -241,6 +241,11 @@ fn merge_two(a: &DetectedRegion, b: &DetectedRegion) -> DetectedRegion {
 }
 
 /// Merge nearby line boxes that belong to the same bubble/block.
+///
+/// Two boxes are linked when [`should_merge`] holds for the *original* boxes
+/// (single linkage, via union-find); every connected group becomes one region.
+/// Testing against an already merged union instead made the gap limits grow with
+/// the union, which chained separate bubbles down a whole page column.
 fn merge_lines(mut regions: Vec<DetectedRegion>) -> Vec<DetectedRegion> {
     // Deterministic order before merging.
     regions.sort_by(|a, b| {
@@ -256,37 +261,36 @@ fn merge_lines(mut regions: Vec<DetectedRegion>) -> Vec<DetectedRegion> {
             })
     });
 
-    let mut changed = true;
-    while changed {
-        changed = false;
-        let mut out: Vec<DetectedRegion> = Vec::new();
-        let mut used = vec![false; regions.len()];
-        for i in 0..regions.len() {
-            if used[i] {
-                continue;
-            }
-            let mut cur = regions[i].clone();
-            used[i] = true;
-            let mut merged_any = true;
-            while merged_any {
-                merged_any = false;
-                for j in 0..regions.len() {
-                    if used[j] {
-                        continue;
-                    }
-                    if should_merge(&cur, &regions[j]) {
-                        cur = merge_two(&cur, &regions[j]);
-                        used[j] = true;
-                        merged_any = true;
-                        changed = true;
-                    }
+    let n = regions.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if should_merge(&regions[i], &regions[j]) {
+                let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
+                if ri != rj {
+                    // Keep the earlier (sorted) index as the root for stable order.
+                    parent[ri.max(rj)] = ri.min(rj);
                 }
             }
-            out.push(cur);
         }
-        regions = out;
     }
-    regions
+
+    let mut out: Vec<Option<DetectedRegion>> = vec![None; n];
+    for (i, region) in regions.iter().enumerate() {
+        let root = find(&mut parent, i);
+        out[root] = Some(match out[root].take() {
+            Some(acc) => merge_two(&acc, region),
+            None => region.clone(),
+        });
+    }
+    out.into_iter().flatten().collect()
 }
 
 #[derive(Debug, Clone)]
@@ -605,6 +609,70 @@ mod tests {
         };
         let out = nms(vec![a, b], 0.5);
         assert_eq!(out.len(), 2);
+    }
+
+    fn narration(x1: f32, y1: f32, x2: f32, y2: f32, conf: f32) -> DetectedRegion {
+        det_conf(x1, y1, x2, y2, RegionClass::Narration, conf)
+    }
+
+    #[test]
+    fn group_and_order_does_not_chain_a_page_column_into_one_region() {
+        // Real detector output for the right column of a dense page (1200x1819):
+        // three stacked panels, each with several separate vertical bubbles.
+        // Chain-merging against the growing union glued them into one
+        // 244x1693 region, which OCR then turned into garbage.
+        let raw = vec![
+            narration(1090.0, 84.0, 1199.0, 565.0, 0.91),
+            narration(1048.0, 247.0, 1081.0, 330.0, 0.75),
+            narration(995.0, 310.0, 1030.0, 373.0, 0.73),
+            narration(1076.0, 488.0, 1102.0, 581.0, 0.84),
+            narration(1131.0, 619.0, 1156.0, 771.0, 0.91),
+            narration(990.0, 615.0, 1068.0, 908.0, 0.93),
+            narration(964.0, 594.0, 997.0, 685.0, 0.47),
+            narration(854.0, 610.0, 918.0, 747.0, 0.94),
+            narration(969.0, 1172.0, 1162.0, 1440.0, 0.94),
+            narration(955.0, 1437.0, 1146.0, 1777.0, 0.92),
+        ];
+        let out = group_and_order(raw, 1200, 1819);
+        assert!(
+            out.iter().all(|r| r.bbox.height() < 700.0),
+            "a bubble group must not span a whole column: {:?}",
+            out.iter().map(|r| r.bbox).collect::<Vec<_>>()
+        );
+        assert!(
+            !out.iter().any(|r| r.bbox.y1 < 600.0 && r.bbox.y2 > 1100.0),
+            "regions must not cross panel boundaries"
+        );
+        assert!(
+            out.len() >= 4,
+            "separate bubbles stay separate: got {}",
+            out.len()
+        );
+    }
+
+    #[test]
+    fn group_and_order_tall_union_does_not_absorb_a_distant_box() {
+        // A tall merged column (two touching 400px strips) and a small box 300px
+        // below it: the gap is huge compared with the small box, so no merge.
+        let out = group_and_order(
+            vec![
+                narration(100.0, 0.0, 160.0, 400.0, 0.9),
+                narration(100.0, 410.0, 160.0, 800.0, 0.9),
+                narration(100.0, 1100.0, 160.0, 1180.0, 0.9),
+            ],
+            400,
+            1300,
+        );
+        assert_eq!(
+            out.len(),
+            2,
+            "{:?}",
+            out.iter().map(|r| r.bbox).collect::<Vec<_>>()
+        );
+        assert!(out
+            .iter()
+            .any(|r| r.bbox.y2 >= 800.0 && r.bbox.height() >= 790.0));
+        assert!(out.iter().any(|r| r.bbox.y1 >= 1100.0));
     }
 
     #[test]
