@@ -139,4 +139,10 @@
 
 | 작업 / dispatch | 모델 | tier | t0 | t3 | Lead | 검증 종료 t4 | First-pass? | Rework 수 | Escaped defect | 테스트 증감 | 비고 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| `74-builder-check-gate` | `openrouter/recursive/flint-v1.1:free` | 일상 | 2026-12-19 |  |  | 2026-12-19 | Y | 0 | 0 | +31(sh) / -0 | `check.sh`+CI; 기본 fmt 단계는 기존 lint 부채로 실패(`--allow-lint-debt`) |
+| `75-builder-model-gate` | `openrouter/nvidia/nemotron-3.5-super-vl:free` | 일상 | 2026-12-19 |  |  | 2026-12-19 | N | 1 | 0 | +17(py)→+18 | 판독기가 ANSI 로그를 못 읽는 결함을 코디네이터가 TDD로 수정 |
+| `76-builder-proptest-render-ml` | `openrouter/recursive/flint-v1.1:free` | 핵심(ml) | 2026-12-19 |  |  | 2026-12-19 | Y | 0 | 0 | +proptest | 반례 없음 |
+| `77-builder-proptest-llm` | `openrouter/~recursive/flint-latest:free` | 핵심(llm) | 2026-12-19 |  |  | 2026-12-19 | Y | 0 | 0 | +14 | 검증기 반례 없음 |
+| `72/73/78/79 reviewer-*` | nemotron-3.5-super-vl·3-ultra(무료) / 78·79는 `openrouter/deepseek/deepseek-v4.1-flash-1214`(유료, 사용자 허용) | 탐색 | 2026-12-19 |  |  |  | N | 2 | 0 | 0 | 72 오판·73 부적절안 기각, 78/79는 web_search 402로 HF API로 대체 |
+| `coordinator: GarbledText + 전송 재시도 + 기본 모델` | Claude Sonnet 5.5 | 핵심(llm,core) | 2026-12-19 |  |  | 2026-12-19 | Y | 0 | 0 | +11 llm, +1 core | 36p 36/0 실측으로 검증 |
 | `<spec> / ctx_xxx` | `<model>` | 탐색/일상/핵심 |  |  |  |  | Y/N |  |  | +n / -0 |  |

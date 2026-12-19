@@ -175,6 +175,8 @@ pub async fn translate_page(client: &OllamaClient, input: &PageInput) -> Result<
   - ASCII 라틴 알파벳 단어(구두점/하이픈으로 분리된 연속 run)가 **4자 이상**이면 LatinRemains. (2~3자 `OK`, `TV`, `A1`(1자), 숫자/기호/한글은 허용; `exposed`, `kadar`, `together` 등 거부)
   - 검증 전 `normalize_ko_text`: 일본식 중점 `・` 2개 이상→`…`, 1개→`·`; 한글 인접 장음 `ー` 제거; 소형 가나(`っ/ッ/ぁぃぅぇぉゃゅょゎ/ァィゥェォャュョヮヵヶ`) 제거 및 연속 공백 정리(일반/반각 가나는 계속 거부); 멱등.
   - `NumberMismatch`: jp의 숫자 시퀀스(ASCII/전각→ASCII)가 ko에 같은 시퀀스 또는 **0~99 값의 한국어 수사**(고유어 하나/한/둘/두/셋/세/열/스물…·한자어 일/이/삼…/십이 등 값 일치)로 보존되면 통과. 값 불일치·숫자 누락·100 이상 수사 치환은 거부.
+  - `GarbledText`: 바이트 폴백 토큰(`<0x` + 16진 2자리 + `>`) 또는 한글 호환 자모(U+3131..U+318E) 중 `ㅋ ㅎ ㅠ ㅜ ㅡ`가 아닌 것이 있으면 거부(예: `っ`가 `ㅆ`로 깨진 출력, `암<0xED><0x87><0x98>지`). 교정 메시지는 '깨진 문자'로 안내.
+  - 전송 재시도(페이지 시도 수에 포함하지 않음): Ollama HTTP 500 `token repeat limit` → 온도 +0.3씩(상한 1.0) 최대 2회, 연결 거부/끊김(`reqwest` connect/request 오류, 타임아웃 제외) → `retry_delay`(기본 5초) 후 같은 온도로 최대 2회. 그 밖의 오류는 즉시 전달.
   - `GlossaryMismatch`: 매칭된 `PageInput.glossary`의 원문 src가 jp에 있는데 dst가 ko에 없으면 거부. `PROMPT_VERSION = "v4"`.
   - 길이: `ko.chars().count() > max(80, jp_chars * 6)` 이면 TooLong.
   - `번역:`/`Translation:`/`설명:` 등으로 시작하거나 `\n` 포함 설명조 문장이면 RefusalOrExplanation.

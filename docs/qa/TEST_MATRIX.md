@@ -118,5 +118,8 @@ TDD 원칙(`docs/guides/TDD.md`)에 따라 **CONTRACT/PLAN 요구사항별 테�
 | 같은 book 재실행 fast path | `translate_book_warm_run_fast_paths_every_rendered_page` (server lib) | ✅ 0.06s/36p, force/편집/파일누락/Failed 무효화 테스트 8종 |
 | 번역 캐시 키 안정성(웜 50×) | `cache_key_ignores_previous_but_prompt_still_carries_it` 등 llm lib/mock | ✅ previous 제외·PROMPT_VERSION v2; 웜 캐시 히트 31/31 |
 | 한자 검증 엄격성 | `detect_chinese_mix_any_hanja_is_mix`, `detect_chinese_mix_review4_residual_cases` 등 | ✅ 한자 1자 이상 거부; review4 잔존 6영역 소멸 |
+| 깨진 문자 검증(`GarbledText`) | `rejects_byte_fallback_tokens_as_garbled_text`, `rejects_isolated_hangul_jamo_other_than_laughter_and_crying`, `allows_laughter_crying_jamo_and_plain_hangul`, `garbled_text_is_a_per_id_issue_with_display`, `garbled_text_hint_names_the_problem_and_fix` | ✅ llm 98 + mock 39; 36p 실측 바이트 토큰 0·고립 자모 0 |
+| Ollama 전송 재시도 | `translate_page_retries_token_repeat_limit_with_higher_temperature`, `translate_page_gives_up_after_two_repeat_limit_retries`, `translate_page_does_not_retry_other_http_500`, `translate_page_retries_dropped_connection_with_same_temperature`, `translate_page_gives_up_after_two_connection_retries`, `translate_page_does_not_retry_connection_refused_forever` | ✅ 6종; 실모델 21p repeat-limit 중단 3회 중 2회 재시도 복구 |
+| 기본 모델 상수 | `default_ollama_model_is_qwen38_abliterated`(core), `contract_tests::defaults`(llm) | ✅ Qwen3.8 abliterated:27b-q3_K |
 | OCR 정규화·기호 제외·tall split·마스크 스코프·렌더 fit | `normalize_ocr_text_*`, `symbol_only_ocr_text_is_not_translatable`, `split_tall_regions*`, `scope_mask_to_regions*`, layout 7종 | ✅ ml 102 / render 29 / server 98+ tests |
 | UI E2E + Apple 디자인 체크리스트 | serve + 브라우저 리뷰, `docs/reviews/` | ⬜ |

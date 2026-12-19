@@ -8,7 +8,7 @@
 일본 만화(zip/CBZ/이미지/폴더)를 **로컬 모델만으로** 한국어로 번역하는 Rust 풀스택 앱.
 
 - **ML(ONNX, `ort`)**: `comic-text-detector`(텍스트 영역/마스크) → `manga-ocr`(일본어 OCR) → `lama-manga`(인페인팅)
-- **LLM(Ollama)**: `richardyoung/qwen4-35b-a3b-rebel-think-uncensored:IQ3_XXS` 로 페이지 단위 번역(JSON 스키마)
+- **LLM(Ollama)**: `huihui_ai/Qwen3.8-abliterated:27b-q3_K`(abliterated, 정책 제한 없음) 로 페이지 단위 번역(JSON 스키마)
 - **Render**: `cosmic-text` + `Noto Sans KR` 로 번역문 조판, WebP/PNG/CBZ/문서(md·html·json) 출력
 - **Server/CLI (`translate-jap`)**: Axum 0.8 REST + SSE, SQLite(rusqlite), `serve`/`translate`/`health`/`models`
 - **UI (`crates/ui`)**: Leptos 0.8.23 CSR + Trunk 0.22.2 (Apple Inspired 디자인 시스템)
@@ -93,7 +93,7 @@ cd crates/ui && trunk build --release                          # UI → target/s
 - **좌표**: `BBox {x1,y1,x2,y2}` 는 **원본 페이지 픽셀 좌표**(f32, 좌상단 원점). `idx` 는 페이지/영역 모두 **0-based**. 문서 출력의 페이지 번호는 `idx+1`.
 - **경로**: DB `image_path`/`translated_path`/`thumb_path` 는 `data_dir` 기준 **상대 경로**(`books/<id>/pages/000.webp`). 원본은 **바이트 그대로** 복사(`books/<id>/pages/{idx:03}.{ext}`), 번역본은 `translated/{idx:03}.webp`, 썸네일 `thumbs/{idx:03}.webp`(긴 변 1280).
 - **캐시**: `translate_jap_core::hash` 키 사용. detect(`detect:{image_sha}`, 마스크 `cache/masks/{sha}.png`), OCR(`ocr:{sha}:{x1}:{y1}:{x2}:{y2}`), 번역(`llm::cache_key`), clean bg(`cache/clean/{safe_key}.png`), render(`render_cache_key`). `--force`/`force:true` 는 번역·렌더 캐시 무시.
-- **LLM 호출 규칙**: 페이지당 1회, `stream:false`, `think:false`, `keep_alive:-1`, `options.num_ctx=8192`, `temperature:0.2`, `num_predict=4096`(`max(config,4096)`을 num_ctx로 상한), `format`=JSON 스키마. 검증 실패 시 **최대 2회 재시도**(1차 temperature 0.1, 2차 0.3; 총 3회 시도). 재시도는 유효 id를 유지하고 **문제 id만 부분 재번역·병합**하며, InvalidJson 등 유효 id가 없으면 전체 페이지 교정으로 폴백한다. 3회 시도 후에도 남은 문제 id는 페이지 문맥을 뺀 **id별 rescue 재번역**(id당 최대 3회, temp 0.5→0.7→0.9, 페이지당 12회 상한)으로 구제하며, 모든 id가 유효할 때만 성공한다(attempts는 페이지 시도 수 1..=3 유지). 검증에는 한자 1자 이상(`ChineseMix`) + ASCII 라틴 4자 이상 단어(`LatinRemains`) 거부 포함(`PROMPT_VERSION v3`). 동시 in-flight 는 전역 세마포어(permits=1) 로 1.
+- **LLM 호출 규칙**: 페이지당 1회, `stream:false`, `think:false`, `keep_alive:-1`, `options.num_ctx=8192`, `temperature:0.2`, `num_predict=4096`(`max(config,4096)`을 num_ctx로 상한), `format`=JSON 스키마. 검증 실패 시 **최대 2회 재시도**(1차 temperature 0.1, 2차 0.3; 총 3회 시도). 재시도는 유효 id를 유지하고 **문제 id만 부분 재번역·병합**하며, InvalidJson 등 유효 id가 없으면 전체 페이지 교정으로 폴백한다. 3회 시도 후에도 남은 문제 id는 페이지 문맥을 뺀 **id별 rescue 재번역**(id당 최대 3회, temp 0.5→0.7→0.9, 페이지당 12회 상한)으로 구제하며, 모든 id가 유효할 때만 성공한다(attempts는 페이지 시도 수 1..=3 유지). 검증에는 한자 1자 이상(`ChineseMix`) + ASCII 라틴 4자 이상 단어(`LatinRemains`) + 깨진 문자(`GarbledText`: 바이트 토큰 `<0xED>`, `ㅋㅎㅠㅜㅡ` 외 고립 자모) 거부 포함(`PROMPT_VERSION v4`). HTTP 호출은 Ollama `token repeat limit` 중단 시 온도 +0.3씩 최대 2회, 연결 거부/끊김 시 5초 간격 최대 2회 재시도한다(페이지 시도 수에 포함하지 않음). 동시 in-flight 는 전역 세마포어(permits=1) 로 1.
 - **LLM 검증**: 코드펜스 외 설명 금지, id 집합 정확 일치(누락/중복/추가 금지), 빈 번역 금지, 가나 잔존 금지, 한자/한국어 한자 표기 비율 제한, 과다 길이 금지, 거부/설명 문장 금지. 시스템 프롬프트는 페이지마다 바이트 동일(접두 캐시).
 - **Inpaint fallback**: LaMa 실패 시 마스크 영역을 흰색(255)으로 채워 페이지는 계속 출력(경고 로그).
 - **실패 격리**: 페이지 실패는 `status='failed', error=...` 저장 후 배치 계속. 취소는 `CancellationToken`.
@@ -101,7 +101,7 @@ cd crates/ui && trunk build --release                          # UI → target/s
 
 ## 7. Ollama / 모델 / 환경변수
 
-- 실행 중: `http://localhost:11434`, 모델 `richardyoung/qwen4-35b-a3b-rebel-think-uncensored:IQ3_XXS` (27GB, `/api/ps` context 8192). 첫 요청은 모델 로드로 ~2분 걸릴 수 있어 서버 시작 시 백그라운드 `warmup()`.
+- 실행 중: `http://localhost:11434`, 모델 `huihui_ai/Qwen3.8-abliterated:27b-q3_K` (14GB, Q3_K_M, `/api/ps` context 8192). 선정 근거: [`docs/reviews/model-selection-2026-12-19.md`](docs/reviews/model-selection-2026-12-19.md). 첫 요청은 모델 로드로 ~2분 걸릴 수 있어 서버 시작 시 백그라운드 `warmup()`.
 - 주의: 셸에 `OLLAMA_HOST=0.0.0.0`(바인드용, 포트 없음)이 있을 수 있음 → `AppConfig::from_env()` 의 `normalize_ollama_url` 이 스킴/`:11434`/`0.0.0.0→127.0.0.1` 보정하고 `OLLAMA_BASE_URL` 우선.
 - 주요 env: `TRANSLATE_JAP_DATA_DIR`(./data), `TRANSLATE_JAP_MODELS_DIR`({data}/models), `OLLAMA_BASE_URL`/`OLLAMA_HOST`, `OLLAMA_MODEL`, `TRANSLATE_JAP_HOST`(127.0.0.1), `TRANSLATE_JAP_PORT`(8787), `TRANSLATE_JAP_FONT`(assets/fonts/NotoSansKR-Variable.ttf), `TRANSLATE_JAP_UI_DIR`(target/site), `TRANSLATE_JAP_DETECTOR_CONF`(0.4), `TRANSLATE_JAP_DETECTOR_NMS`(0.5), `TRANSLATE_JAP_PIPELINE_WINDOW`(2), `TRANSLATE_JAP_NUM_CTX`(8192), `TRANSLATE_JAP_OCR_POOL`(4), `TRANSLATE_JAP_LAMA_MODE`(`coarse` 기본 | `windowed`), `TRANSLATE_JAP_LAMA_EP`(LaMa 전용 EP 오버라이드, 미설정 시 `TRANSLATE_JAP_ML_EP`/CPU).
 - 모델 다운로드/검증: `bash scripts/download_models.sh` (SHA-256 검증). 모델 파일/해시/I/O는 `docs/reference/MODELS.md`.
@@ -124,6 +124,7 @@ cd crates/ui && trunk build --release                          # UI → target/s
   - 빌더 완료 후 코디네이터가 실제 워크스페이스에서 `cargo test -p <pkg>`(UI는 `trunk build --release`)를 직접 실행·기록한다. 테스트 후행·무의미한 테스트·외부 상태 의존 테스트가 확인되면 반려한다.
 - 워커 시작: `orca orchestration worker-start --environment local --spec-file <spec> --worktree current --agent opencode --model opencode/<free> --task-title "..." --json > docs/orchestration/receipts/<name>.json`. 명세는 `docs/orchestration/specs/*.md`.
 - **모델 배정 우선순위(2026-12-18 사용자 지시 갱신)**: **Claude Haiku는 제외**하고 Codex CLI **`gpt-6-luna`**를 우선 배정한다 — `orca orchestration worker-start ... --agent codex --model gpt-6-luna --effort medium` (기본). **gpt-6-luna 토큰 소진/사용 불가 시 pi OpenRouter 무료 모델로 교체**한다: Rust/TDD 구현·수정 작업은 `openrouter/recursive/flint-v1.1:free`(또는 `openrouter/~recursive/flint-latest:free`), 리뷰·E2E 검증·QA는 `openrouter/nvidia/nemotron-3.5-super-vl:free`(심층 검토는 `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free`), 경량 작업은 `openrouter/nvidia/nemotron-3.5-lightning:free`. OpenRouter 한도/장애 시 `opencode-go/subq-savant-1.4-free`. 딥시크 무료 모델 사용 금지.
+- **워커 오류 대응**: 한도/점검/오류로 워커가 멈추면 [`docs/orchestration/WORKER_FAILURE_RUNBOOK.md`](docs/orchestration/WORKER_FAILURE_RUNBOOK.md) 절차(감지→`worker-stop/release` 회수→폴백 체인 교체→로그)를 따른다.
 - **모델 제한(사용자 지시)**: `opencode/deepseek-v4.1-flash-free` 등 **딥시크 무료 모델 사용 금지**. 딥시크가 아닌 무료 모델 사용(예: `opencode/muse-ember-1.1-free`, `opencode/mimo-v2.6-flash-free`, `opencode/tidepool-alpha-free`, `opencode/nemotron-3.5-super-vl-free`, `opencode/flint-v1.1-free` 등).
 - 병렬 실행: 독립 워커는 한 셸에서 백그라운드로 동시에 시작하고 각각 영수증 파일 분리. 시작 직후엔 턴을 종료하고 Orca wake(오케스트레이션 메시지)를 기다린다 — 폴링/대기 스크립트 금지.
 - 후속 지시/질문: `orca orchestration send --environment local --to dispatch:<id> --subject ... --body-file <file> --json`. worker_done 수신 후 코디네이터가 검증(테스트 실행/산출물 확인)하고, 리뷰어(`06-reviewer-code.md`, `07-reviewer-e2e.md`)에게 리뷰를 맡긴다.
