@@ -655,12 +655,15 @@ fn original_fallback_webp(original: &Path) -> anyhow::Result<Vec<u8>> {
 /// Pages without a rendered translation fall back to their source image so no
 /// page disappears from the deliverables; their regions keep the JP text with
 /// an empty KO. Pages with neither image are skipped with a warning.
+/// Rendered page documents plus the `(file name, bytes)` entries for the archive.
+type OutputPages = (Vec<render::PageDocument>, Vec<(String, Vec<u8>)>);
+
 fn collect_output_pages(
     cfg: &AppConfig,
     store: &Store,
     pages: &[translate_jap_core::Page],
     pages_dir: &Path,
-) -> anyhow::Result<(Vec<render::PageDocument>, Vec<(String, Vec<u8>)>)> {
+) -> anyhow::Result<OutputPages> {
     let mut docs = Vec::new();
     let mut entries = Vec::new();
     for page in pages {

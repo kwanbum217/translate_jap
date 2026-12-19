@@ -48,7 +48,10 @@ impl DecoderPool {
             .map_err(|_| MlError::Inference("decoder pool mutex poisoned".into()))?;
         loop {
             if let Some(session) = guard.pop() {
-                return Ok(PooledDecoder { session: Some(session), pool: self });
+                return Ok(PooledDecoder {
+                    session: Some(session),
+                    pool: self,
+                });
             }
             let created = self.created.load(Ordering::SeqCst);
             if created < self.max_size {
@@ -59,7 +62,10 @@ impl DecoderPool {
                 {
                     drop(guard);
                     let session = build_session(&self.decoder_path)?;
-                    return Ok(PooledDecoder { session: Some(session), pool: self });
+                    return Ok(PooledDecoder {
+                        session: Some(session),
+                        pool: self,
+                    });
                 }
                 continue;
             }
@@ -108,7 +114,10 @@ fn read_vocab(path: &Path) -> Result<Vec<String>> {
     let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
     let vocab: Vec<String> = raw.lines().map(|s| s.to_string()).collect();
     if vocab.is_empty() {
-        return Err(MlError::InvalidModel(format!("vocab is empty: {}", path.display())));
+        return Err(MlError::InvalidModel(format!(
+            "vocab is empty: {}",
+            path.display()
+        )));
     }
     Ok(vocab)
 }
@@ -162,7 +171,11 @@ impl MangaOcr {
         }
 
         info!(ocr_dir = %ocr_dir.display(), vocab = vocab.len(), decoder_pool = max_size, "manga-ocr loaded");
-        Ok(Self { encoder: Mutex::new(encoder), decoder_pool: pool, vocab })
+        Ok(Self {
+            encoder: Mutex::new(encoder),
+            decoder_pool: pool,
+            vocab,
+        })
     }
 
     /// Recognize Japanese text from an RGB crop.
@@ -203,14 +216,23 @@ impl MangaOcr {
             let mut best_id: i64 = 0;
             let mut best_val = f32::NEG_INFINITY;
             for (idx, &v) in last.iter().enumerate() {
-                if v > best_val { best_val = v; best_id = idx as i64; }
+                if v > best_val {
+                    best_val = v;
+                    best_id = idx as i64;
+                }
             }
             token_ids.push(best_id);
-            if best_id == TOKEN_EOS { break; }
+            if best_id == TOKEN_EOS {
+                break;
+            }
         }
 
         let text = decode_tokens(&token_ids, &self.vocab);
-        debug!(ms = t0.elapsed().as_millis(), len = text.chars().count(), "ocr recognize done");
+        debug!(
+            ms = t0.elapsed().as_millis(),
+            len = text.chars().count(),
+            "ocr recognize done"
+        );
         Ok(text)
     }
 }
@@ -233,9 +255,13 @@ fn preprocess(crop: &RgbImage) -> Array4<f32> {
 fn decode_tokens(token_ids: &[i64], vocab: &[String]) -> String {
     let mut out = String::new();
     for &id in token_ids {
-        if id < TOKEN_MIN_DECODE { continue; }
+        if id < TOKEN_MIN_DECODE {
+            continue;
+        }
         let idx = id as usize;
-        if let Some(tok) = vocab.get(idx) { out.push_str(tok); }
+        if let Some(tok) = vocab.get(idx) {
+            out.push_str(tok);
+        }
     }
     out
 }
@@ -286,7 +312,10 @@ mod tests {
     #[test]
     fn pooled_decoder_session_mut_returns_error_when_session_missing() {
         let pool = DecoderPool::new(PathBuf::from("/nonexistent"), 1);
-        let mut decoder = PooledDecoder { session: None, pool: &pool };
+        let mut decoder = PooledDecoder {
+            session: None,
+            pool: &pool,
+        };
         assert!(matches!(
             decoder.session_mut().err(),
             Some(MlError::Inference(_))

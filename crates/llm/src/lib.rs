@@ -7,11 +7,11 @@ mod client;
 mod prompt;
 mod validate;
 
-pub use client::{LlmConfig, OllamaClient, translate_page};
+pub use client::{translate_page, LlmConfig, OllamaClient};
 pub use prompt::{
     build_messages, cache_key, match_glossary, system_prompt, translation_json_schema,
 };
-pub use validate::{ValidationIssue, validate_response, validate_response_for_input};
+pub use validate::{validate_response, validate_response_for_input, ValidationIssue};
 
 use serde::{Deserialize, Serialize};
 
@@ -413,60 +413,54 @@ mod contract_tests {
     fn validate_rejects_missing_id() {
         let content = r#"{"translations":[{"id":0,"ko":"안녕"}]}"#;
         let err = validate_response(content, &[0, 1]).unwrap_err();
-        assert!(
-            err.iter()
-                .any(|e| matches!(e, ValidationIssue::MissingId(1)))
-        );
+        assert!(err
+            .iter()
+            .any(|e| matches!(e, ValidationIssue::MissingId(1))));
     }
 
     #[test]
     fn validate_rejects_extra_id() {
         let content = r#"{"translations":[{"id":0,"ko":"안녕"},{"id":2,"ko":"덤"}]}"#;
         let err = validate_response(content, &[0]).unwrap_err();
-        assert!(
-            err.iter()
-                .any(|e| matches!(e, ValidationIssue::UnexpectedId(2)))
-        );
+        assert!(err
+            .iter()
+            .any(|e| matches!(e, ValidationIssue::UnexpectedId(2))));
     }
 
     #[test]
     fn validate_rejects_duplicate_id() {
         let content = r#"{"translations":[{"id":0,"ko":"안녕"},{"id":0,"ko":"또"}]}"#;
         let err = validate_response(content, &[0]).unwrap_err();
-        assert!(
-            err.iter()
-                .any(|e| matches!(e, ValidationIssue::DuplicateId(0)))
-        );
+        assert!(err
+            .iter()
+            .any(|e| matches!(e, ValidationIssue::DuplicateId(0))));
     }
 
     #[test]
     fn validate_rejects_empty() {
         let content = r#"{"translations":[{"id":0,"ko":"   "}]}"#;
         let err = validate_response(content, &[0]).unwrap_err();
-        assert!(
-            err.iter()
-                .any(|e| matches!(e, ValidationIssue::EmptyTranslation(0)))
-        );
+        assert!(err
+            .iter()
+            .any(|e| matches!(e, ValidationIssue::EmptyTranslation(0))));
     }
 
     #[test]
     fn validate_rejects_japanese_kana_remains() {
         let content2 = r#"{"translations":[{"id":0,"ko":"도망쳐よ"}]}"#;
         let err = validate_response(content2, &[0]).unwrap_err();
-        assert!(
-            err.iter()
-                .any(|e| matches!(e, ValidationIssue::JapaneseRemains { id: 0, .. }))
-        );
+        assert!(err
+            .iter()
+            .any(|e| matches!(e, ValidationIssue::JapaneseRemains { id: 0, .. })));
     }
 
     #[test]
     fn validate_rejects_chinese_mix() {
         let content = r#"{"translations":[{"id":0,"ko":"逃走吧"}]}"#;
         let err = validate_response(content, &[0]).unwrap_err();
-        assert!(
-            err.iter()
-                .any(|e| matches!(e, ValidationIssue::ChineseMix { id: 0, .. }))
-        );
+        assert!(err
+            .iter()
+            .any(|e| matches!(e, ValidationIssue::ChineseMix { id: 0, .. })));
     }
 
     #[test]
@@ -474,26 +468,23 @@ mod contract_tests {
         let long = "가".repeat(81);
         let content = format!("{{\"translations\":[{{\"id\":0,\"ko\":\"{}\"}}]}}", long);
         let err = validate_response(&content, &[0]).unwrap_err();
-        assert!(
-            err.iter()
-                .any(|e| matches!(e, ValidationIssue::TooLong { id: 0, .. }))
-        );
+        assert!(err
+            .iter()
+            .any(|e| matches!(e, ValidationIssue::TooLong { id: 0, .. })));
     }
 
     #[test]
     fn validate_rejects_refusal_or_explanation() {
         let content = r#"{"translations":[{"id":0,"ko":"번역: 도망쳐"}]}"#;
         let err = validate_response(content, &[0]).unwrap_err();
-        assert!(
-            err.iter()
-                .any(|e| matches!(e, ValidationIssue::RefusalOrExplanation { id: 0, .. }))
-        );
+        assert!(err
+            .iter()
+            .any(|e| matches!(e, ValidationIssue::RefusalOrExplanation { id: 0, .. })));
         let content2 = r#"{"translations":[{"id":0,"ko":"도망쳐\n설명입니다"}]}"#;
         let err2 = validate_response(content2, &[0]).unwrap_err();
-        assert!(
-            err2.iter()
-                .any(|e| matches!(e, ValidationIssue::RefusalOrExplanation { id: 0, .. }))
-        );
+        assert!(err2
+            .iter()
+            .any(|e| matches!(e, ValidationIssue::RefusalOrExplanation { id: 0, .. })));
     }
 
     #[test]
@@ -507,10 +498,9 @@ mod contract_tests {
     #[test]
     fn validate_rejects_invalid_json() {
         let err = validate_response("{not json", &[0]).unwrap_err();
-        assert!(
-            err.iter()
-                .any(|e| matches!(e, ValidationIssue::InvalidJson(_)))
-        );
+        assert!(err
+            .iter()
+            .any(|e| matches!(e, ValidationIssue::InvalidJson(_))));
     }
 
     #[test]
@@ -527,10 +517,9 @@ mod contract_tests {
         let long = "가".repeat(81);
         let content = format!("{{\"translations\":[{{\"id\":0,\"ko\":\"{}\"}}]}}", long);
         let err = validate_response_for_input(&content, &input).unwrap_err();
-        assert!(
-            err.iter()
-                .any(|e| matches!(e, ValidationIssue::TooLong { id: 0, len: 81 }))
-        );
+        assert!(err
+            .iter()
+            .any(|e| matches!(e, ValidationIssue::TooLong { id: 0, len: 81 })));
 
         let input2 = PageInput {
             regions: vec![RegionInput {
@@ -574,9 +563,8 @@ mod contract_tests {
             .ok()
             .filter(|v| !v.trim().is_empty() && v.trim() != "0.0.0.0")
             .unwrap_or_else(|| "http://localhost:11434".to_string());
-        let model = std::env::var("OLLAMA_MODEL").unwrap_or_else(|_| {
-            "huihui_ai/Qwen3.8-abliterated:27b-q3_K".to_string()
-        });
+        let model = std::env::var("OLLAMA_MODEL")
+            .unwrap_or_else(|_| "huihui_ai/Qwen3.8-abliterated:27b-q3_K".to_string());
         let client = OllamaClient::new(base, model);
         let health = client.health().await;
         eprintln!(

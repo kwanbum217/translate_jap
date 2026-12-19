@@ -438,11 +438,7 @@ mod tests {
             manager.cancel("no-such-job"),
             Err(crate::Error::NotFound(_))
         ));
-        assert_eq!(
-            manager.cancel(&job.id).unwrap(),
-            false,
-            "finished job: no-op"
-        );
+        assert!(!manager.cancel(&job.id).unwrap(), "finished job: no-op");
 
         let mut stream = manager.subscribe(&job.id).unwrap();
         match stream.next().await {

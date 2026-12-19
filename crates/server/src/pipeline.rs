@@ -442,11 +442,7 @@ fn filter_regions_by_mask(
 fn translatable_boxes(regions: &[Region]) -> Vec<BBox> {
     regions
         .iter()
-        .filter(|r| {
-            r.jp.as_deref()
-                .map(|s| needs_translation(s))
-                .unwrap_or(false)
-        })
+        .filter(|r| r.jp.as_deref().map(needs_translation).unwrap_or(false))
         .map(|r| r.bbox)
         .collect()
 }
@@ -812,11 +808,7 @@ impl PageEngine {
             // normal run; the stages are reported as instant cache hits.
             let translated = regions
                 .iter()
-                .filter(|r| {
-                    r.jp.as_deref()
-                        .map(|s| needs_translation(s))
-                        .unwrap_or(false)
-                })
+                .filter(|r| r.jp.as_deref().map(needs_translation).unwrap_or(false))
                 .count();
             emit(
                 events,
@@ -1451,6 +1443,7 @@ impl PageEngine {
     /// `buffered(pipeline_window)` so detection/OCR of page N+1 overlaps the
     /// LLM wait of page N; the shared semaphore keeps LLM concurrency at 1.
     /// Per-page failures are counted and emitted, never abort the batch.
+    #[allow(clippy::too_many_arguments)]
     pub async fn translate_book_with_progress(
         &self,
         book_id: &str,
@@ -1702,7 +1695,13 @@ impl PageEngine {
                     ));
                 }
                 let (translations, _) = self
-                    .translate_targets(&page.book_id, &[region.clone()], Vec::new(), force, cancel)
+                    .translate_targets(
+                        &page.book_id,
+                        std::slice::from_ref(&region),
+                        Vec::new(),
+                        force,
+                        cancel,
+                    )
                     .await?;
                 if let Some((_, ko)) = translations.iter().find(|(id, _)| *id == region.idx as i64)
                 {

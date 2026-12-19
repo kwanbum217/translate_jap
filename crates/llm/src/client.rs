@@ -504,6 +504,7 @@ pub async fn translate_page(
 
 /// Give the ids still invalid after the page attempts one last chance and
 /// convert the rescue result into the page outcome.
+#[allow(clippy::too_many_arguments)]
 async fn rescue_after_failure(
     client: &OllamaClient,
     input: &PageInput,
@@ -580,6 +581,7 @@ enum RescueOutcome {
 /// 0.9) and the page is capped at [`MAX_RESCUE_CALLS_PER_PAGE`] rescue calls. An
 /// answer is validated for its own id only and merged into `merged`; there is
 /// no partial success, so `Done` means every remaining id is now valid.
+#[allow(clippy::too_many_arguments)]
 async fn rescue_remaining(
     client: &OllamaClient,
     input: &PageInput,
@@ -763,10 +765,14 @@ async fn chat_retrying_transient(
         match client.chat(messages, format.clone(), &attempt_opts).await {
             Err(err) if is_repeat_limit_error(&err) && repeat_retries < REPEAT_LIMIT_RETRIES => {
                 repeat_retries += 1;
-                warn!(repeat_retries, "ollama aborted for token repeat limit, retrying hotter");
+                warn!(
+                    repeat_retries,
+                    "ollama aborted for token repeat limit, retrying hotter"
+                );
             }
             Err(err)
-                if is_transient_connection_error(&err) && connection_retries < CONNECTION_RETRIES =>
+                if is_transient_connection_error(&err)
+                    && connection_retries < CONNECTION_RETRIES =>
             {
                 connection_retries += 1;
                 warn!(connection_retries, error = %err, "ollama connection error, retrying");
@@ -893,10 +899,19 @@ mod tests {
 
     #[test]
     fn garbled_text_hint_names_the_problem_and_fix() {
-        let hint = issue_fix_hint(&ValidationIssue::GarbledText { id: 4, text: "이...거...ㅆ...".into() });
+        let hint = issue_fix_hint(&ValidationIssue::GarbledText {
+            id: 4,
+            text: "이...거...ㅆ...".into(),
+        });
         assert!(hint.contains("id 4"), "{hint}");
         assert!(hint.contains("깨진"), "{hint}");
-        assert_eq!(issue_id(&ValidationIssue::GarbledText { id: 4, text: "x".into() }), Some(4));
+        assert_eq!(
+            issue_id(&ValidationIssue::GarbledText {
+                id: 4,
+                text: "x".into()
+            }),
+            Some(4)
+        );
     }
 
     #[test]

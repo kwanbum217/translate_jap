@@ -19,7 +19,9 @@ use image::RgbImage;
 use translate_jap_ml::{Detector, Lama, MangaOcr, ModelPaths};
 
 fn default_image() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
     home.join("Downloads/山姫の実 好美 第3話/01.webp")
 }
 
@@ -29,7 +31,9 @@ fn parse_args() -> (PathBuf, PathBuf) {
     let mut models_dir = PathBuf::from("data/models");
     while let Some(a) = args.next() {
         if a == "--models-dir" {
-            if let Some(v) = args.next() { models_dir = PathBuf::from(v); }
+            if let Some(v) = args.next() {
+                models_dir = PathBuf::from(v);
+            }
         } else if !a.starts_with('-') && image.is_none() {
             image = Some(PathBuf::from(a));
         }

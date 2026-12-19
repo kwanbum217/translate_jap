@@ -361,10 +361,29 @@ pub(crate) fn normalize_ko_text(text: &str) -> String {
 }
 
 fn is_small_japanese_kana(c: char) -> bool {
-    matches!(c,
-        'っ' | 'ッ' |
-        'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'ゃ' | 'ゅ' | 'ょ' | 'ゎ' |
-        'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ャ' | 'ュ' | 'ョ' | 'ヮ' | 'ヵ' | 'ヶ'
+    matches!(
+        c,
+        'っ' | 'ッ'
+            | 'ぁ'
+            | 'ぃ'
+            | 'ぅ'
+            | 'ぇ'
+            | 'ぉ'
+            | 'ゃ'
+            | 'ゅ'
+            | 'ょ'
+            | 'ゎ'
+            | 'ァ'
+            | 'ィ'
+            | 'ゥ'
+            | 'ェ'
+            | 'ォ'
+            | 'ャ'
+            | 'ュ'
+            | 'ョ'
+            | 'ヮ'
+            | 'ヵ'
+            | 'ヶ'
     )
 }
 
@@ -612,8 +631,12 @@ const ALLOWED_JAMO: [char; 5] = ['ㅋ', 'ㅎ', 'ㅠ', 'ㅜ', 'ㅡ'];
 fn contains_byte_token(s: &str) -> bool {
     let b = s.as_bytes();
     b.windows(6).any(|w| {
-        w[0] == b'<' && w[1] == b'0' && (w[2] == b'x' || w[2] == b'X')
-            && w[3].is_ascii_hexdigit() && w[4].is_ascii_hexdigit() && w[5] == b'>'
+        w[0] == b'<'
+            && w[1] == b'0'
+            && (w[2] == b'x' || w[2] == b'X')
+            && w[3].is_ascii_hexdigit()
+            && w[4].is_ascii_hexdigit()
+            && w[5] == b'>'
     })
 }
 
@@ -725,8 +748,14 @@ mod tests {
     #[test]
     fn removes_small_tsu_and_small_a_from_korean_translation_artifacts() {
         let cases = [
-            ("둘 다... 함께... 있잖아... っ♡", "둘 다... 함께... 있잖아... ♡"),
-            ("정말... 건강하고... っ대단한... 거... ♡", "정말... 건강하고... 대단한... 거... ♡"),
+            (
+                "둘 다... 함께... 있잖아... っ♡",
+                "둘 다... 함께... 있잖아... ♡",
+            ),
+            (
+                "정말... 건강하고... っ대단한... 거... ♡",
+                "정말... 건강하고... 대단한... 거... ♡",
+            ),
             ("모우... っ 안 돼요 っ♡", "모우... 안 돼요 ♡"),
             ("도…ッ 어떻게…했ッ…!?", "도… 어떻게…했…!?"),
             ("하ぁ", "하"),
@@ -735,20 +764,30 @@ mod tests {
             let normalized = normalize_ko_text(source);
             assert_eq!(normalized, expected, "source={source:?}");
             assert!(!has_japanese_kana(&normalized), "source={source:?}");
-            let json = format!(r#"{{"translations":[{{"id":0,"ko":{}}}]}}"#, serde_json::to_string(source).unwrap());
+            let json = format!(
+                r#"{{"translations":[{{"id":0,"ko":{}}}]}}"#,
+                serde_json::to_string(source).unwrap()
+            );
             assert!(validate_response(&json, &[0]).is_ok(), "source={source:?}");
             assert_eq!(normalize_ko_text(&normalized), normalized);
         }
     }
 
     fn garbled_issue(source: &str) -> bool {
-        let json = format!(r#"{{"translations":[{{"id":0,"ko":{}}}]}}"#, serde_json::to_string(source).unwrap());
+        let json = format!(
+            r#"{{"translations":[{{"id":0,"ko":{}}}]}}"#,
+            serde_json::to_string(source).unwrap()
+        );
         matches!(validate_response(&json, &[0]), Err(issues) if issues.iter().any(|i| matches!(i, ValidationIssue::GarbledText { id: 0, .. })))
     }
 
     #[test]
     fn rejects_byte_fallback_tokens_as_garbled_text() {
-        for source in ["암<0xED><0x87><0x98>지가 효과가 좋았나♪", "<0xE3>", "발정기 암<0xed><0x87><0x98>지잖아♪"] {
+        for source in [
+            "암<0xED><0x87><0x98>지가 효과가 좋았나♪",
+            "<0xE3>",
+            "발정기 암<0xed><0x87><0x98>지잖아♪",
+        ] {
             assert!(garbled_issue(source), "source={source:?}");
         }
     }
@@ -762,22 +801,48 @@ mod tests {
 
     #[test]
     fn allows_laughter_crying_jamo_and_plain_hangul() {
-        for source in ["ㅋㅋㅋ 웃기네", "하하ㅎㅎ", "흑흑ㅠㅠ", "엉엉ㅜㅜ", "으ㅡ", "나쁜...놈...♡", "<b>는 태그가 아님", "0x1F는 숫자"] {
+        for source in [
+            "ㅋㅋㅋ 웃기네",
+            "하하ㅎㅎ",
+            "흑흑ㅠㅠ",
+            "엉엉ㅜㅜ",
+            "으ㅡ",
+            "나쁜...놈...♡",
+            "<b>는 태그가 아님",
+            "0x1F는 숫자",
+        ] {
             assert!(!garbled_issue(source), "source={source:?}");
         }
     }
 
     #[test]
     fn garbled_text_is_a_per_id_issue_with_display() {
-        let issue = ValidationIssue::GarbledText { id: 3, text: "ㅆ".into() };
+        let issue = ValidationIssue::GarbledText {
+            id: 3,
+            text: "ㅆ".into(),
+        };
         assert_eq!(issue.to_string(), "garbled text in id 3: ㅆ");
     }
 
     #[test]
     fn preserves_other_japanese_kana_while_removing_small_tsu() {
-        for source in ["こんにちは", "ママ", "있잖아 こんにちは", "っこんにちは", "ママ♪", "カタカナ", "ｶﾀｶﾅ"] {
-            let json = format!(r#"{{"translations":[{{"id":0,"ko":{}}}]}}"#, serde_json::to_string(source).unwrap());
-            assert!(matches!(validate_response(&json, &[0]), Err(issues) if issues.iter().any(|issue| matches!(issue, ValidationIssue::JapaneseRemains { .. }))), "source={source:?}");
+        for source in [
+            "こんにちは",
+            "ママ",
+            "있잖아 こんにちは",
+            "っこんにちは",
+            "ママ♪",
+            "カタカナ",
+            "ｶﾀｶﾅ",
+        ] {
+            let json = format!(
+                r#"{{"translations":[{{"id":0,"ko":{}}}]}}"#,
+                serde_json::to_string(source).unwrap()
+            );
+            assert!(
+                matches!(validate_response(&json, &[0]), Err(issues) if issues.iter().any(|issue| matches!(issue, ValidationIssue::JapaneseRemains { .. }))),
+                "source={source:?}"
+            );
         }
     }
 
@@ -813,20 +878,16 @@ mod tests {
             matches!(run(&mk_input("3人", vec![]), "사람"), Err(issues) if issues.iter().any(|i| matches!(i, ValidationIssue::NumberMismatch { id: 0, .. })))
         );
         assert!(run(&mk_input("3人", vec![]), "3명").is_ok());
-        assert!(
-            run(
-                &mk_input("2人とも...一緒に...いるわ...ッ♡", vec![]),
-                "두 사람 모두... 같이... 있는 거야... 아아♡"
-            )
-            .is_ok()
-        );
-        assert!(
-            run(
-                &mk_input("鬼頭家の嫁でボウズ2人の母ちゃんの......ッ!", vec![]),
-                "귀두가의 아내이자 두 명의 아이의 엄마인......!"
-            )
-            .is_ok()
-        );
+        assert!(run(
+            &mk_input("2人とも...一緒に...いるわ...ッ♡", vec![]),
+            "두 사람 모두... 같이... 있는 거야... 아아♡"
+        )
+        .is_ok());
+        assert!(run(
+            &mk_input("鬼頭家の嫁でボウズ2人の母ちゃんの......ッ!", vec![]),
+            "귀두가의 아내이자 두 명의 아이의 엄마인......!"
+        )
+        .is_ok());
         assert!(run(&mk_input("2人", vec![]), "세 사람").is_err());
         assert!(run(&mk_input("12", vec![]), "스물").is_err());
         assert!(run(&mk_input("3年", vec![]), "삼 년").is_ok());
@@ -1044,10 +1105,9 @@ mod tests {
     fn validate_rejects_multiline_explanatory_translation() {
         let content = r#"{"translations":[{"id":0,"ko":"도망쳐\n설명입니다"}]}"#;
         let err = validate_response(content, &[0]).unwrap_err();
-        assert!(
-            err.iter()
-                .any(|e| matches!(e, ValidationIssue::RefusalOrExplanation { .. }))
-        );
+        assert!(err
+            .iter()
+            .any(|e| matches!(e, ValidationIssue::RefusalOrExplanation { .. })));
     }
 
     #[test]
@@ -1129,10 +1189,9 @@ mod tests {
         // 1 hanja vs 4 hangul = exactly 25% -> contract "25% 이상" -> ChineseMix
         let content = r#"{"translations":[{"id":0,"ko":"안녕하세你"}]}"#;
         let err = validate_response(content, &[0]).unwrap_err();
-        assert!(
-            err.iter()
-                .any(|e| matches!(e, ValidationIssue::ChineseMix { .. }))
-        );
+        assert!(err
+            .iter()
+            .any(|e| matches!(e, ValidationIssue::ChineseMix { .. })));
     }
 
     #[test]
@@ -1292,10 +1351,9 @@ mod tests {
         );
         assert!(v.accepted.contains_key(&0));
         assert!(!v.accepted.contains_key(&1));
-        assert!(
-            v.issues
-                .iter()
-                .any(|i| matches!(i, ValidationIssue::LatinRemains { id: 1, .. }))
-        );
+        assert!(v
+            .issues
+            .iter()
+            .any(|i| matches!(i, ValidationIssue::LatinRemains { id: 1, .. })));
     }
 }

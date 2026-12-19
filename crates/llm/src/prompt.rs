@@ -1,7 +1,7 @@
 use aho_corasick::AhoCorasickBuilder;
 
 use crate::client::RESCUE_TEMPERATURES;
-use crate::{ChatMessage, GlossaryItem, PROMPT_VERSION, PageInput, RegionInput};
+use crate::{ChatMessage, GlossaryItem, PageInput, RegionInput, PROMPT_VERSION};
 
 /// Fixed system prompt (byte-identical across calls).
 ///
@@ -390,10 +390,9 @@ mod tests {
         assert_eq!(a[0].content, b[0].content);
         assert_eq!(a[1].content, b[1].content);
         assert!(a[1].content.contains("[현재 페이지]"));
-        assert!(
-            a[1].content
-                .contains("위 항목을 id 그대로 한국어로 번역해 JSON으로만 응답하라.")
-        );
+        assert!(a[1]
+            .content
+            .contains("위 항목을 id 그대로 한국어로 번역해 JSON으로만 응답하라."));
     }
 
     #[test]

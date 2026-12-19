@@ -41,9 +41,7 @@ impl MlError {
             source,
         }
     }
-
 }
-
 
 impl<T> From<ort::Error<T>> for MlError {
     fn from(e: ort::Error<T>) -> Self {

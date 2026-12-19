@@ -368,6 +368,7 @@ fn choose_text_size(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_text(
     canvas: &mut RgbImage,
     font_system: &mut FontSystem,

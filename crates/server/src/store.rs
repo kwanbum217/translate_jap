@@ -476,19 +476,17 @@ impl Store {
 
     /// Fetch the page of `book_id` at `idx`, if any.
     pub fn get_page_by_idx(&self, book_id: &str, idx: i32) -> Result<Option<Page>> {
-        let sql = format!(
-            "SELECT {PAGE_COLS} FROM pages WHERE book_id = ?1 AND idx = ?2"
-        );
+        let sql = format!("SELECT {PAGE_COLS} FROM pages WHERE book_id = ?1 AND idx = ?2");
         let conn = self.lock();
         let mut stmt = conn.prepare(&sql)?;
-        Ok(stmt.query_row(params![book_id, idx], page_from_row).optional()?)
+        Ok(stmt
+            .query_row(params![book_id, idx], page_from_row)
+            .optional()?)
     }
 
     /// List a book's pages ordered by idx.
     pub fn list_pages(&self, book_id: &str) -> Result<Vec<Page>> {
-        let sql = format!(
-            "SELECT {PAGE_COLS} FROM pages WHERE book_id = ?1 ORDER BY idx ASC"
-        );
+        let sql = format!("SELECT {PAGE_COLS} FROM pages WHERE book_id = ?1 ORDER BY idx ASC");
         let conn = self.lock();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params![book_id], page_from_row)?;
@@ -553,9 +551,7 @@ impl Store {
 
     /// List a page's regions ordered by idx.
     pub fn list_regions(&self, page_id: &str) -> Result<Vec<Region>> {
-        let sql = format!(
-            "SELECT {REGION_COLS} FROM regions WHERE page_id = ?1 ORDER BY idx ASC"
-        );
+        let sql = format!("SELECT {REGION_COLS} FROM regions WHERE page_id = ?1 ORDER BY idx ASC");
         let conn = self.lock();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params![page_id], region_from_row)?;
@@ -595,8 +591,7 @@ impl Store {
                 stmt.query_row(params![page_id, nr.idx], region_from_row)
                     .optional()?
             };
-            let style_json =
-                serde_json::to_string(&nr.style).unwrap_or_else(|_| "{}".to_string());
+            let style_json = serde_json::to_string(&nr.style).unwrap_or_else(|_| "{}".to_string());
             match existing {
                 Some(old) => {
                     let jp = nr.jp.clone().or(old.jp);
@@ -659,16 +654,11 @@ impl Store {
                 sql_params.push((*k).into());
             }
             tx.execute(
-                &format!(
-                    "DELETE FROM regions WHERE page_id = ? AND idx NOT IN ({placeholders})"
-                ),
+                &format!("DELETE FROM regions WHERE page_id = ? AND idx NOT IN ({placeholders})"),
                 rusqlite::params_from_iter(sql_params),
             )?;
         } else {
-            tx.execute(
-                "DELETE FROM regions WHERE page_id = ?1",
-                params![page_id],
-            )?;
+            tx.execute("DELETE FROM regions WHERE page_id = ?1", params![page_id])?;
         }
         tx.commit()?;
         drop(conn);
@@ -733,17 +723,16 @@ impl Store {
         let conn = self.lock();
         let mut out = Vec::new();
         if let Some(scope) = scope {
-            let mut stmt = conn.prepare(&format!(
-                "SELECT id, src, dst, scope, note FROM glossary WHERE scope = ?1 ORDER BY id ASC"
-            ))?;
+            let mut stmt = conn.prepare(
+                "SELECT id, src, dst, scope, note FROM glossary WHERE scope = ?1 ORDER BY id ASC",
+            )?;
             let rows = stmt.query_map(params![scope], glossary_from_row)?;
             for r in rows {
                 out.push(r?);
             }
         } else {
-            let mut stmt = conn.prepare(
-                "SELECT id, src, dst, scope, note FROM glossary ORDER BY id ASC",
-            )?;
+            let mut stmt =
+                conn.prepare("SELECT id, src, dst, scope, note FROM glossary ORDER BY id ASC")?;
             let rows = stmt.query_map([], glossary_from_row)?;
             for r in rows {
                 out.push(r?);
@@ -790,9 +779,8 @@ impl Store {
         drop(conn);
         // Re-read through a fresh query for exactness.
         let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT id, src, dst, scope, note FROM glossary WHERE id = ?1",
-        )?;
+        let mut stmt =
+            conn.prepare("SELECT id, src, dst, scope, note FROM glossary WHERE id = ?1")?;
         let entry = stmt.query_row(params![id], glossary_from_row)?;
         Ok(entry)
     }
@@ -836,7 +824,13 @@ impl Store {
 
     /// Delete every cache key starting with `prefix`. Returns the count.
     pub fn cache_delete_prefix(&self, prefix: &str) -> Result<usize> {
-        let pattern = format!("{}%", prefix.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        let pattern = format!(
+            "{}%",
+            prefix
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
         let n = self.lock().execute(
             "DELETE FROM cache WHERE k LIKE ?1 ESCAPE '\\'",
             params![pattern],
@@ -974,10 +968,22 @@ mod tests {
     #[test]
     fn book_aggregates_count_rendered_pages_and_cover() {
         let (store, book) = store_with_book();
-        let p0 = store.insert_page_parts(&book.id, 0, "books/x/pages/000.png", 10, 20).unwrap();
-        let p1 = store.insert_page_parts(&book.id, 1, "books/x/pages/001.png", 10, 20).unwrap();
-        store.update_page_rendered(&p1.id, "books/x/translated/001.webp", "books/x/thumbs/001.webp").unwrap();
-        store.update_page_status(&p0.id, PageStatus::Translated, None).unwrap();
+        let p0 = store
+            .insert_page_parts(&book.id, 0, "books/x/pages/000.png", 10, 20)
+            .unwrap();
+        let p1 = store
+            .insert_page_parts(&book.id, 1, "books/x/pages/001.png", 10, 20)
+            .unwrap();
+        store
+            .update_page_rendered(
+                &p1.id,
+                "books/x/translated/001.webp",
+                "books/x/thumbs/001.webp",
+            )
+            .unwrap();
+        store
+            .update_page_status(&p0.id, PageStatus::Translated, None)
+            .unwrap();
         let got = store.get_book(&book.id).unwrap();
         assert_eq!(got.page_count, 2);
         assert_eq!(got.translated_count, 2, "rendered + translated both count");
@@ -990,11 +996,18 @@ mod tests {
     #[test]
     fn upsert_regions_preserves_ids_and_ko() {
         let (store, book) = store_with_book();
-        let page = store.insert_page_parts(&book.id, 0, "p.png", 100, 100).unwrap();
+        let page = store
+            .insert_page_parts(&book.id, 0, "p.png", 100, 100)
+            .unwrap();
         let first = store
             .upsert_regions(
                 &page.id,
-                &[NewRegion::with_confidence(0, bbox(0.0, 0.0, 10.0, 10.0), RegionClass::Speech, 0.9)],
+                &[NewRegion::with_confidence(
+                    0,
+                    bbox(0.0, 0.0, 10.0, 10.0),
+                    RegionClass::Speech,
+                    0.9,
+                )],
             )
             .unwrap();
         let id0 = first[0].id.clone();
@@ -1012,7 +1025,11 @@ mod tests {
         let second = store
             .upsert_regions(
                 &page.id,
-                &[NewRegion::new(0, bbox(5.0, 5.0, 20.0, 20.0), RegionClass::Speech)],
+                &[NewRegion::new(
+                    0,
+                    bbox(5.0, 5.0, 20.0, 20.0),
+                    RegionClass::Speech,
+                )],
             )
             .unwrap();
         assert_eq!(second[0].id, id0);
@@ -1027,17 +1044,31 @@ mod tests {
     #[test]
     fn region_patch_can_clear_font_size() {
         let (store, book) = store_with_book();
-        let page = store.insert_page_parts(&book.id, 0, "p.png", 100, 100).unwrap();
+        let page = store
+            .insert_page_parts(&book.id, 0, "p.png", 100, 100)
+            .unwrap();
         let mut nr = NewRegion::new(0, bbox(0.0, 0.0, 10.0, 10.0), RegionClass::Speech);
         nr.font_size = Some(42.0);
         let regions = store.upsert_regions(&page.id, &[nr]).unwrap();
         let id = regions[0].id.clone();
         let patched = store
-            .update_region(&id, &RegionPatch { font_size: Some(Some(30.0)), ..Default::default() })
+            .update_region(
+                &id,
+                &RegionPatch {
+                    font_size: Some(Some(30.0)),
+                    ..Default::default()
+                },
+            )
             .unwrap();
         assert_eq!(patched.font_size, Some(30.0));
         let cleared = store
-            .update_region(&id, &RegionPatch { font_size: Some(None), ..Default::default() })
+            .update_region(
+                &id,
+                &RegionPatch {
+                    font_size: Some(None),
+                    ..Default::default()
+                },
+            )
             .unwrap();
         assert_eq!(cleared.font_size, None);
     }
@@ -1047,7 +1078,9 @@ mod tests {
         let (store, book) = store_with_book();
         let g = store.add_glossary("太郎", "타로", None, None).unwrap();
         assert_eq!(g.scope, "global");
-        store.add_glossary("花", "꽃", Some(&book.id), Some("note".into())).unwrap();
+        store
+            .add_glossary("花", "꽃", Some(&book.id), Some("note".into()))
+            .unwrap();
         assert_eq!(store.list_glossary(None).unwrap().len(), 2);
         assert_eq!(store.list_glossary(Some("global")).unwrap().len(), 1);
         assert_eq!(store.list_glossary_for_book(&book.id).unwrap().len(), 2);
@@ -1068,11 +1101,20 @@ mod tests {
         let job = store.create_job(&book.id, 0, 3, 4).unwrap();
         assert_eq!(job.status, JobStatus::Queued);
         let running = store
-            .update_job(&job.id, &JobUpdate { status: Some(JobStatus::Running), ..Default::default() })
+            .update_job(
+                &job.id,
+                &JobUpdate {
+                    status: Some(JobStatus::Running),
+                    ..Default::default()
+                },
+            )
             .unwrap();
         assert_eq!(running.status, JobStatus::Running);
         let progressed = store.update_job_progress(&job.id, 2, 1, Some(3)).unwrap();
-        assert_eq!((progressed.done, progressed.failed, progressed.current_page), (2, 1, Some(3)));
+        assert_eq!(
+            (progressed.done, progressed.failed, progressed.current_page),
+            (2, 1, Some(3))
+        );
         let done = store
             .update_job(
                 &job.id,
@@ -1092,10 +1134,21 @@ mod tests {
     #[test]
     fn list_pages_orders_by_idx_regardless_of_insert_order() {
         let (store, book) = store_with_book();
-        store.insert_page_parts(&book.id, 2, "2.png", 10, 10).unwrap();
-        store.insert_page_parts(&book.id, 0, "0.png", 10, 10).unwrap();
-        store.insert_page_parts(&book.id, 1, "1.png", 10, 10).unwrap();
-        let idxs: Vec<i32> = store.list_pages(&book.id).unwrap().iter().map(|p| p.idx).collect();
+        store
+            .insert_page_parts(&book.id, 2, "2.png", 10, 10)
+            .unwrap();
+        store
+            .insert_page_parts(&book.id, 0, "0.png", 10, 10)
+            .unwrap();
+        store
+            .insert_page_parts(&book.id, 1, "1.png", 10, 10)
+            .unwrap();
+        let idxs: Vec<i32> = store
+            .list_pages(&book.id)
+            .unwrap()
+            .iter()
+            .map(|p| p.idx)
+            .collect();
         assert_eq!(idxs, vec![0, 1, 2]);
     }
 
@@ -1110,7 +1163,10 @@ mod tests {
             store.update_job("nope", &JobUpdate::default()),
             Err(Error::NotFound(_))
         ));
-        assert!(matches!(store.get_book_detail("nope"), Err(Error::NotFound(_))));
+        assert!(matches!(
+            store.get_book_detail("nope"),
+            Err(Error::NotFound(_))
+        ));
     }
 
     #[test]
@@ -1134,16 +1190,25 @@ mod tests {
     #[test]
     fn delete_book_cascades_pages_and_regions() {
         let (store, book) = store_with_book();
-        let page = store.insert_page_parts(&book.id, 0, "p.png", 10, 10).unwrap();
+        let page = store
+            .insert_page_parts(&book.id, 0, "p.png", 10, 10)
+            .unwrap();
         store
             .upsert_regions(
                 &page.id,
-                &[NewRegion::new(0, bbox(0.0, 0.0, 5.0, 5.0), RegionClass::Speech)],
+                &[NewRegion::new(
+                    0,
+                    bbox(0.0, 0.0, 5.0, 5.0),
+                    RegionClass::Speech,
+                )],
             )
             .unwrap();
         assert!(store.delete_book(&book.id).unwrap());
         assert!(matches!(store.get_page(&page.id), Err(Error::NotFound(_))));
-        assert!(!store.delete_book(&book.id).unwrap(), "second delete is a no-op");
+        assert!(
+            !store.delete_book(&book.id).unwrap(),
+            "second delete is a no-op"
+        );
     }
 
     #[test]

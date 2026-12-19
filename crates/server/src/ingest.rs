@@ -16,8 +16,9 @@ use crate::store::Store;
 use crate::{Error, Result};
 
 /// Image extensions accepted at ingest (lowercase, no dot).
-pub const SUPPORTED_EXTENSIONS: &[&str] =
-    &["jpg", "jpeg", "png", "webp", "avif", "bmp", "gif", "tif", "tiff"];
+pub const SUPPORTED_EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "png", "webp", "avif", "bmp", "gif", "tif", "tiff",
+];
 
 /// True when `ext` (with or without a leading dot) is a supported image.
 pub fn is_supported_extension(ext: &str) -> bool {
@@ -132,7 +133,8 @@ fn collect_directory(dir: &Path) -> Result<Vec<Candidate>> {
             // Only check the filename/dirname component, not the full ancestor path.
             // This ensures hidden/`__MACOSX` filtering applies only inside the input root,
             // not to ancestor path components (e.g. `~/.cache/manga/chapter/` should still work).
-            let file_name = path.file_name()
+            let file_name = path
+                .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
             if file_name == "__MACOSX" || file_name.starts_with('.') {
@@ -141,7 +143,9 @@ fn collect_directory(dir: &Path) -> Result<Vec<Candidate>> {
             if path.is_dir() {
                 stack.push(path);
             } else if path.is_file() {
-                if let Some(ext) = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase())
+                if let Some(ext) = path
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_ascii_lowercase())
                 {
                     if is_supported_extension(&ext) {
                         files.push(path);
@@ -229,7 +233,12 @@ fn page_key(bytes: &[u8], ext: &str) -> String {
 
 /// True when the stored page files of `book_id` match `incoming` exactly
 /// (same count, same order, same bytes and extension).
-fn stored_pages_match(config: &AppConfig, store: &Store, book_id: &str, incoming: &[String]) -> Result<bool> {
+fn stored_pages_match(
+    config: &AppConfig,
+    store: &Store,
+    book_id: &str,
+    incoming: &[String],
+) -> Result<bool> {
     let pages = store.list_pages(book_id)?;
     if pages.len() != incoming.len() {
         return Ok(false);
@@ -364,9 +373,7 @@ pub fn ingest_path(
         collect_zip(&std::fs::read(path)?)?
     } else if let Some(ext) = ext_of(&path.to_string_lossy()) {
         if !is_supported_extension(&ext) {
-            return Err(Error::invalid(format!(
-                "unsupported file type: {ext}"
-            )));
+            return Err(Error::invalid(format!("unsupported file type: {ext}")));
         }
         vec![Candidate {
             name: path
@@ -400,8 +407,7 @@ pub fn ingest_upload(
     }
     let mut candidates = Vec::new();
     for (name, bytes) in uploads {
-        let is_zip = is_zip_name(name)
-            || (bytes.len() >= 4 && &bytes[..4] == b"PK\x03\x04");
+        let is_zip = is_zip_name(name) || (bytes.len() >= 4 && &bytes[..4] == b"PK\x03\x04");
         if is_zip {
             candidates.extend(collect_zip(bytes)?);
         } else if let Some(ext) = ext_of(name) {
@@ -443,11 +449,8 @@ mod tests {
     fn png_bytes(w: u32, h: u32) -> Vec<u8> {
         let img = image::RgbImage::from_pixel(w, h, image::Rgb([200, 30, 30]));
         let mut buf = Vec::new();
-        img.write_to(
-            &mut Cursor::new(&mut buf),
-            image::ImageFormat::Png,
-        )
-        .unwrap();
+        img.write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
         buf
     }
 
@@ -507,7 +510,11 @@ mod tests {
         assert!(pages[0].image_path.ends_with("000.png"));
         assert!(pages[2].image_path.ends_with("002.png"));
         let on_disk = config.resolve_data_path(&pages[1].image_path);
-        assert_eq!(std::fs::read(&on_disk).unwrap(), png_bytes(6, 7), "bytes unchanged");
+        assert_eq!(
+            std::fs::read(&on_disk).unwrap(),
+            png_bytes(6, 7),
+            "bytes unchanged"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -640,7 +647,11 @@ mod tests {
         // Inside the chapter directory, place valid images and a .hidden file
         std::fs::write(ancestor.join("chapter").join("10.png"), png_bytes(10, 10)).unwrap();
         std::fs::write(ancestor.join("chapter").join("2.png"), png_bytes(6, 6)).unwrap();
-        std::fs::write(ancestor.join("chapter").join(".hidden.png"), png_bytes(1, 1)).unwrap();
+        std::fs::write(
+            ancestor.join("chapter").join(".hidden.png"),
+            png_bytes(1, 1),
+        )
+        .unwrap();
         std::fs::write(ancestor.join("chapter").join("notes.txt"), b"ignore me").unwrap();
 
         let config = test_config(&base.join("data"));
@@ -649,11 +660,22 @@ mod tests {
         // ingest_path with the chapter dir directly (not via ancestor)
         let book = ingest_path(&config, &store, &ancestor.join("chapter"), None).unwrap();
         // Should find 2 valid images (10.png and 2.png), .hidden.png should be skipped
-        assert_eq!(book.page_count, 2, "hidden file in chapter dir should be skipped");
+        assert_eq!(
+            book.page_count, 2,
+            "hidden file in chapter dir should be skipped"
+        );
         let pages = store.list_pages(&book.id).unwrap();
         // Natural order: 2.png (width 6) then 10.png (width 10)
-        assert_eq!((pages[0].width, pages[0].height), (6, 6), "first page is 2.png");
-        assert_eq!((pages[1].width, pages[1].height), (10, 10), "second page is 10.png");
+        assert_eq!(
+            (pages[0].width, pages[0].height),
+            (6, 6),
+            "first page is 2.png"
+        );
+        assert_eq!(
+            (pages[1].width, pages[1].height),
+            (10, 10),
+            "second page is 10.png"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -752,7 +774,12 @@ mod tests {
         store
             .update_page_status(&page.id, PageStatus::Rendered, None)
             .unwrap();
-        let bbox = BBox { x1: 1.0, y1: 1.0, x2: 5.0, y2: 5.0 };
+        let bbox = BBox {
+            x1: 1.0,
+            y1: 1.0,
+            x2: 5.0,
+            y2: 5.0,
+        };
         store
             .upsert_regions(&page.id, &[NewRegion::new(0, bbox, RegionClass::Speech)])
             .unwrap();
@@ -761,8 +788,16 @@ mod tests {
         assert_eq!(second.id, first.id);
         let after = store.get_page(&page.id).unwrap();
         assert_eq!(after.status, PageStatus::Rendered, "status kept");
-        assert_eq!(store.list_regions(&page.id).unwrap().len(), 1, "regions kept");
-        assert_eq!(store.list_pages(&first.id).unwrap().len(), 2, "no page rows added");
+        assert_eq!(
+            store.list_regions(&page.id).unwrap().len(),
+            1,
+            "regions kept"
+        );
+        assert_eq!(
+            store.list_pages(&first.id).unwrap().len(),
+            2,
+            "no page rows added"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -813,7 +848,11 @@ mod tests {
         write_two_page_folder(&src);
         let older = ingest_path(&config, &store, &src, None).unwrap();
         store
-            .update_page_status(&store.list_pages(&older.id).unwrap()[0].id, PageStatus::Rendered, None)
+            .update_page_status(
+                &store.list_pages(&older.id).unwrap()[0].id,
+                PageStatus::Rendered,
+                None,
+            )
             .unwrap();
         // A newer book with the same source_path and identical page files
         // (no rendered pages yet): it must not win over the rendered one.
@@ -822,11 +861,20 @@ mod tests {
             .unwrap();
         for (idx, page) in store.list_pages(&older.id).unwrap().iter().enumerate() {
             store
-                .insert_page_parts(&newer.id, idx as i32, &page.image_path, page.width, page.height)
+                .insert_page_parts(
+                    &newer.id,
+                    idx as i32,
+                    &page.image_path,
+                    page.width,
+                    page.height,
+                )
                 .unwrap();
         }
         let picked = ingest_path(&config, &store, &src, None).unwrap();
-        assert_eq!(picked.id, older.id, "rendered book beats newer pending duplicate");
+        assert_eq!(
+            picked.id, older.id,
+            "rendered book beats newer pending duplicate"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

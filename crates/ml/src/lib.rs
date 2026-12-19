@@ -13,13 +13,16 @@ pub use error::{MlError, Result};
 pub use lama::Lama;
 pub use ocr::MangaOcr;
 pub use paths::ModelPaths;
-pub use postprocess::{dilate_mask, group_and_order, split_tall_regions, DetectedRegion, TextRegion};
+pub use postprocess::{
+    dilate_mask, group_and_order, split_tall_regions, DetectedRegion, TextRegion,
+};
 
 use std::sync::OnceLock;
 
 /// Global ORT environment (initialized once).
 pub(crate) fn ort_env() -> Result<&'static ort::environment::Environment> {
-    static ENV: OnceLock<std::result::Result<ort::environment::Environment, String>> = OnceLock::new();
+    static ENV: OnceLock<std::result::Result<ort::environment::Environment, String>> =
+        OnceLock::new();
     let r = ENV.get_or_init(|| {
         ort::init()
             .with_name("translate-jap")
@@ -50,8 +53,7 @@ pub(crate) fn build_session_with_selection(
         return Err(MlError::MissingModel(path.to_path_buf()));
     }
     let env = ort_env()?;
-    let session = ort::session::Session::builder(env)
-        .map_err(|e| -> ort::Error { e.into() })?
+    let session = ort::session::Session::builder(env)?
         // Never let ORT auto-register additional execution providers (e.g.
         // CoreML on macOS); the explicit policy below decides.
         .with_auto_device(execution::AUTO_DEVICE_POLICY)
@@ -60,8 +62,7 @@ pub(crate) fn build_session_with_selection(
         .map_err(|e| -> ort::Error { e.into() })?
         .with_execution_providers(execution::execution_providers(selection))
         .map_err(|e| -> ort::Error { e.into() })?
-        .commit_from_file(path)
-        .map_err(|e| -> ort::Error { e.into() })?;
+        .commit_from_file(path)?;
     Ok(session)
 }
 
@@ -107,7 +108,8 @@ mod tests {
     #[test]
     fn build_session_missing_path_returns_missing_model() {
         let _env = ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let err = build_session(std::path::Path::new("/definitely/missing/model.onnx")).unwrap_err();
+        let err =
+            build_session(std::path::Path::new("/definitely/missing/model.onnx")).unwrap_err();
         assert!(matches!(err, MlError::MissingModel(_)));
     }
 
@@ -156,7 +158,8 @@ mod tests {
     fn build_session_for_lama_rejects_invalid_lama_ep() {
         let _env = ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _guard = EnvVarSetGuard::set(execution::LAMA_EP_ENV_VAR, "bogus");
-        let dir = std::env::temp_dir().join(format!("tj-ml-lama-ep-invalid-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("tj-ml-lama-ep-invalid-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("model.onnx");
@@ -166,4 +169,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
-

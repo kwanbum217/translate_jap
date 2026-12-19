@@ -37,8 +37,6 @@ pub fn spawn_mock(version_body: String, ps_body: String, chat_bodies: Vec<String
     let addr = listener.local_addr().expect("mock listener addr");
     let requests: Arc<Mutex<Vec<RawRequest>>> = Arc::new(Mutex::new(Vec::new()));
     let chat_queue: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(chat_bodies));
-    let version_body = version_body;
-    let ps_body = ps_body;
     let req_seen = Arc::clone(&requests);
     thread::spawn(move || {
         for stream in listener.incoming() {

@@ -62,7 +62,10 @@ impl Default for AppConfig {
 }
 
 fn env_path(key: &str) -> Option<PathBuf> {
-    env::var(key).ok().filter(|v| !v.trim().is_empty()).map(PathBuf::from)
+    env::var(key)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(PathBuf::from)
 }
 
 fn env_parse<T: std::str::FromStr>(key: &str) -> Option<T> {
@@ -85,7 +88,9 @@ pub fn normalize_ollama_url(raw: &str) -> String {
         ("http://", trimmed)
     };
     let (host, port) = match rest.rsplit_once(':') {
-        Some((h, p)) if !h.contains("://") && !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => {
+        Some((h, p))
+            if !h.contains("://") && !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) =>
+        {
             (h, p)
         }
         _ => (rest, "11434"),
@@ -110,8 +115,8 @@ impl AppConfig {
         if let Some(dir) = env_path("TRANSLATE_JAP_DATA_DIR") {
             cfg.data_dir = dir;
         }
-        cfg.models_dir = env_path("TRANSLATE_JAP_MODELS_DIR")
-            .unwrap_or_else(|| cfg.data_dir.join("models"));
+        cfg.models_dir =
+            env_path("TRANSLATE_JAP_MODELS_DIR").unwrap_or_else(|| cfg.data_dir.join("models"));
         // `OLLAMA_BASE_URL` (client URL) takes precedence over `OLLAMA_HOST`
         // (often set to a server bind address such as `0.0.0.0`).
         if let Ok(host) = env::var("OLLAMA_BASE_URL") {
@@ -203,7 +208,8 @@ impl AppConfig {
     }
 
     pub fn detector_model_path(&self) -> PathBuf {
-        self.models_dir.join("comic-text-detector/comic-text-detector.onnx")
+        self.models_dir
+            .join("comic-text-detector/comic-text-detector.onnx")
     }
 
     pub fn ocr_dir(&self) -> PathBuf {
@@ -222,27 +228,42 @@ mod tests {
 
     #[test]
     fn default_ollama_model_is_qwen38_abliterated() {
-        assert_eq!(DEFAULT_OLLAMA_MODEL, "huihui_ai/Qwen3.8-abliterated:27b-q3_K");
+        assert_eq!(
+            DEFAULT_OLLAMA_MODEL,
+            "huihui_ai/Qwen3.8-abliterated:27b-q3_K"
+        );
         assert_eq!(AppConfig::default().ollama_model, DEFAULT_OLLAMA_MODEL);
     }
 
     #[test]
     fn normalize_url_adds_scheme() {
-        assert_eq!(normalize_ollama_url("localhost:11434/"), "http://localhost:11434");
+        assert_eq!(
+            normalize_ollama_url("localhost:11434/"),
+            "http://localhost:11434"
+        );
         assert_eq!(
             normalize_ollama_url("http://127.0.0.1:11434"),
             "http://127.0.0.1:11434"
         );
-        assert_eq!(normalize_ollama_url("https://ollama.example"), "https://ollama.example:11434");
+        assert_eq!(
+            normalize_ollama_url("https://ollama.example"),
+            "https://ollama.example:11434"
+        );
     }
 
     #[test]
     fn normalize_url_handles_bind_address_and_missing_port() {
         assert_eq!(normalize_ollama_url("0.0.0.0"), "http://127.0.0.1:11434");
-        assert_eq!(normalize_ollama_url("0.0.0.0:11434"), "http://127.0.0.1:11434");
+        assert_eq!(
+            normalize_ollama_url("0.0.0.0:11434"),
+            "http://127.0.0.1:11434"
+        );
         assert_eq!(normalize_ollama_url("127.0.0.1"), "http://127.0.0.1:11434");
         assert_eq!(normalize_ollama_url("localhost"), "http://localhost:11434");
-        assert_eq!(normalize_ollama_url("http://[::1]:11434"), "http://[::1]:11434");
+        assert_eq!(
+            normalize_ollama_url("http://[::1]:11434"),
+            "http://[::1]:11434"
+        );
     }
 
     #[test]
@@ -254,7 +275,10 @@ mod tests {
             PathBuf::from("data/models/comic-text-detector/comic-text-detector.onnx")
         );
         assert_eq!(cfg.ocr_dir(), PathBuf::from("data/models/manga-ocr"));
-        assert_eq!(cfg.lama_model_path(), PathBuf::from("data/models/lama/lama-manga.onnx"));
+        assert_eq!(
+            cfg.lama_model_path(),
+            PathBuf::from("data/models/lama/lama-manga.onnx")
+        );
     }
 
     #[test]

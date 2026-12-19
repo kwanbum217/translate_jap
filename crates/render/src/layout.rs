@@ -588,11 +588,13 @@ mod prop_layout {
     }
 
     fn any_bbox() -> impl Strategy<Value = BBox> {
-        (0f32..30.0, 0f32..30.0, 0f32..30.0, 0f32..30.0).prop_map(|(x1, y1, x2, y2)| BBox::new(x1, y1, x2, y2))
+        (0f32..30.0, 0f32..30.0, 0f32..30.0, 0f32..30.0)
+            .prop_map(|(x1, y1, x2, y2)| BBox::new(x1, y1, x2, y2))
     }
 
     fn within_page_bbox() -> impl Strategy<Value = BBox> {
-        (0f32..20.0, 0f32..20.0, 0f32..20.0, 0f32..20.0).prop_map(|(x1, y1, x2, y2)| BBox::new(x1, y1, x2, y2))
+        (0f32..20.0, 0f32..20.0, 0f32..20.0, 0f32..20.0)
+            .prop_map(|(x1, y1, x2, y2)| BBox::new(x1, y1, x2, y2))
     }
 
     fn degenerate_bbox() -> impl Strategy<Value = BBox> {

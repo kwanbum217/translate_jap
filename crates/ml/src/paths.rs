@@ -74,7 +74,9 @@ mod tests {
     fn missing_reports_all_when_empty() {
         let p = ModelPaths::from_models_dir(Path::new("/definitely/missing/models"));
         let missing = p.missing();
-        assert!(missing.iter().any(|x| x.ends_with("comic-text-detector.onnx")));
+        assert!(missing
+            .iter()
+            .any(|x| x.ends_with("comic-text-detector.onnx")));
         assert!(missing.iter().any(|x| x.ends_with("manga-ocr")));
         assert!(missing.iter().any(|x| x.ends_with("lama-manga.onnx")));
     }
@@ -88,7 +90,9 @@ mod tests {
         // detector and lama missing, ocr dir exists but files missing
         let p = ModelPaths::from_models_dir(&tmp);
         let missing = p.missing();
-        assert!(missing.iter().any(|x| x.ends_with("comic-text-detector.onnx")));
+        assert!(missing
+            .iter()
+            .any(|x| x.ends_with("comic-text-detector.onnx")));
         assert!(missing.iter().any(|x| x.ends_with("lama-manga.onnx")));
         assert!(missing.iter().any(|x| x.ends_with("encoder_model.onnx")));
         assert!(missing.iter().any(|x| x.ends_with("decoder_model.onnx")));
@@ -105,7 +109,11 @@ mod tests {
         fs::create_dir_all(tmp.join("comic-text-detector")).unwrap();
         fs::create_dir_all(tmp.join("manga-ocr")).unwrap();
         fs::create_dir_all(tmp.join("lama")).unwrap();
-        fs::write(tmp.join("comic-text-detector/comic-text-detector.onnx"), b"x").unwrap();
+        fs::write(
+            tmp.join("comic-text-detector/comic-text-detector.onnx"),
+            b"x",
+        )
+        .unwrap();
         fs::write(tmp.join("manga-ocr/encoder_model.onnx"), b"x").unwrap();
         fs::write(tmp.join("manga-ocr/decoder_model.onnx"), b"x").unwrap();
         fs::write(tmp.join("manga-ocr/vocab.txt"), b"x").unwrap();

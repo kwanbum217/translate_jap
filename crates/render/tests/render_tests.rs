@@ -442,7 +442,7 @@ fn html_uses_design_system_tokens_and_no_decorative_effects() {
     assert!(html.contains("Page 1"));
     assert!(html.contains("<img src=\"tr/001.webp\""));
     assert!(html.contains("안녕"));
-    assert!(html.contains("Source:") == false); // no source in this doc
+    assert!(!html.contains("Source:")); // no source in this doc
 }
 
 #[test]

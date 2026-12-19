@@ -37,9 +37,8 @@ pub fn translation_cache_key(
     context_hash: &str,
     jp_joined: &str,
 ) -> String {
-    let material = format!(
-        "{model}\n{prompt_version}\n{glossary_hash}\n{context_hash}\n{jp_joined}"
-    );
+    let material =
+        format!("{model}\n{prompt_version}\n{glossary_hash}\n{context_hash}\n{jp_joined}");
     format!("translate:{}", sha256_hex_str(&material))
 }
 
@@ -52,7 +51,10 @@ pub fn render_cache_key(page_id: &str, regions_version: &str, style_version: &st
 
 /// Clean (inpainted) background cache key.
 pub fn clean_bg_cache_key(image_sha: &str, mask_hash: &str) -> String {
-    format!("clean:{}", sha256_hex_str(&format!("{image_sha}\n{mask_hash}")))
+    format!(
+        "clean:{}",
+        sha256_hex_str(&format!("{image_sha}\n{mask_hash}"))
+    )
 }
 
 /// Current unix time in seconds.
@@ -91,7 +93,10 @@ mod tests {
     #[test]
     fn cache_keys_are_stable_and_distinct() {
         let b = BBox::new(1.2, 2.4, 3.6, 4.8);
-        assert_eq!(ocr_cache_key("abc", &b), ocr_cache_key("abc", &BBox::new(1.2, 2.4, 3.6, 4.8)));
+        assert_eq!(
+            ocr_cache_key("abc", &b),
+            ocr_cache_key("abc", &BBox::new(1.2, 2.4, 3.6, 4.8))
+        );
         assert_ne!(ocr_cache_key("abc", &b), ocr_cache_key("abd", &b));
         let k1 = translation_cache_key("m", "v1", "g", "c", "jp");
         let k2 = translation_cache_key("m", "v1", "g", "c", "jp2");

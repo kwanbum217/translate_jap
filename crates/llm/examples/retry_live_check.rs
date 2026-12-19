@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 use translate_jap_llm::{
-    GlossaryItem, LlmConfig, LlmError, OllamaClient, PageInput, RegionInput, translate_page,
+    translate_page, GlossaryItem, LlmConfig, LlmError, OllamaClient, PageInput, RegionInput,
 };
 
 const DEFAULT_JSON: &str = "data/outputs/opt-bench-20261218-180923/out/translation.json";
@@ -70,7 +70,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("page {idx}: SKIP (not in {json_path})");
             continue;
         };
-        let input = page_input(&by_idx, *entry);
+        let input = page_input(&by_idx, entry);
         let started = std::time::Instant::now();
         match translate_page(&client, &input).await {
             Ok(out) => {

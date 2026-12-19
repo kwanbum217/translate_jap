@@ -396,11 +396,7 @@ pub enum JobEvent {
         ms: u64,
     },
     #[serde(rename = "page.rendered")]
-    PageRendered {
-        page: i32,
-        page_id: String,
-        ms: u64,
-    },
+    PageRendered { page: i32, page_id: String, ms: u64 },
     #[serde(rename = "page.failed")]
     PageFailed {
         page: i32,

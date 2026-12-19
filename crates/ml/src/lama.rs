@@ -551,7 +551,7 @@ fn downscale_mask_covering(mask: &GrayImage, layout: CoarseLayout) -> GrayImage 
     let sh64 = layout.sh as u64;
     for dy in 0..layout.sh {
         let sy0 = ((dy as u64 * h64) / sh64) as u32;
-        let mut sy1 = (((dy as u64 + 1) * h64 + sh64 - 1) / sh64) as u32;
+        let mut sy1 = ((dy as u64 + 1) * h64).div_ceil(sh64) as u32;
         if sy1 <= sy0 {
             sy1 = sy0 + 1;
         }
@@ -560,7 +560,7 @@ fn downscale_mask_covering(mask: &GrayImage, layout: CoarseLayout) -> GrayImage 
         }
         for dx in 0..layout.sw {
             let sx0 = ((dx as u64 * w64) / sw64) as u32;
-            let mut sx1 = (((dx as u64 + 1) * w64 + sw64 - 1) / sw64) as u32;
+            let mut sx1 = ((dx as u64 + 1) * w64).div_ceil(sw64) as u32;
             if sx1 <= sx0 {
                 sx1 = sx0 + 1;
             }

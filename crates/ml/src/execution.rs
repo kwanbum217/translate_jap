@@ -5,7 +5,7 @@
 //! provider only (CoreML is not used unless `TRANSLATE_JAP_ML_EP=coreml` is
 //! set).
 
-use ort::ep::{CPU, CoreML, ExecutionProviderDispatch};
+use ort::ep::{CoreML, ExecutionProviderDispatch, CPU};
 use ort::session::builder::AutoDevicePolicy;
 
 use crate::error::{MlError, Result};
@@ -110,7 +110,10 @@ mod tests {
     #[test]
     fn parse_ep_selection_trims_surrounding_whitespace() {
         assert_eq!(parse_ep_selection("  cpu  ").unwrap(), EpSelection::Cpu);
-        assert_eq!(parse_ep_selection("\tcoreml\n").unwrap(), EpSelection::CoreMl);
+        assert_eq!(
+            parse_ep_selection("\tcoreml\n").unwrap(),
+            EpSelection::CoreMl
+        );
     }
 
     #[test]
@@ -174,7 +177,9 @@ mod tests {
 
     #[test]
     fn lama_ep_selection_prefers_lama_env_over_global() {
-        let sel = lama_ep_selection_from_env_values(Some("coreml".to_string()), Some("cpu".to_string())).unwrap();
+        let sel =
+            lama_ep_selection_from_env_values(Some("coreml".to_string()), Some("cpu".to_string()))
+                .unwrap();
         assert_eq!(sel, EpSelection::CoreMl);
     }
 
@@ -192,8 +197,10 @@ mod tests {
 
     #[test]
     fn lama_ep_selection_rejects_invalid_lama_value() {
-        let r = lama_ep_selection_from_env_values(Some("bogus".to_string()), Some("coreml".to_string()));
+        let r = lama_ep_selection_from_env_values(
+            Some("bogus".to_string()),
+            Some("coreml".to_string()),
+        );
         assert!(matches!(r, Err(crate::error::MlError::InvalidModel(_))));
     }
 }
-

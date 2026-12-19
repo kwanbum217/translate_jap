@@ -77,8 +77,18 @@ pub fn nms(mut boxes: Vec<DetectedRegion>, nms_threshold: f32) -> Vec<DetectedRe
         b.confidence
             .partial_cmp(&a.confidence)
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.bbox.y1.partial_cmp(&b.bbox.y1).unwrap_or(std::cmp::Ordering::Equal))
-            .then_with(|| a.bbox.x1.partial_cmp(&b.bbox.x1).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| {
+                a.bbox
+                    .y1
+                    .partial_cmp(&b.bbox.y1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| {
+                a.bbox
+                    .x1
+                    .partial_cmp(&b.bbox.x1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
     });
     let mut keep: Vec<DetectedRegion> = Vec::new();
     for b in boxes {
@@ -197,8 +207,18 @@ fn dedupe_cross_class(regions: Vec<DetectedRegion>) -> Vec<DetectedRegion> {
             .partial_cmp(&a.confidence)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| class_rank(a.class).cmp(&class_rank(b.class)))
-            .then_with(|| a.bbox.y1.partial_cmp(&b.bbox.y1).unwrap_or(std::cmp::Ordering::Equal))
-            .then_with(|| a.bbox.x1.partial_cmp(&b.bbox.x1).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| {
+                a.bbox
+                    .y1
+                    .partial_cmp(&b.bbox.y1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| {
+                a.bbox
+                    .x1
+                    .partial_cmp(&b.bbox.x1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
     });
     let mut keep: Vec<DetectedRegion> = Vec::with_capacity(sorted.len());
     for r in sorted {
@@ -228,7 +248,12 @@ fn merge_lines(mut regions: Vec<DetectedRegion>) -> Vec<DetectedRegion> {
             .y1
             .partial_cmp(&b.bbox.y1)
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| b.bbox.x1.partial_cmp(&a.bbox.x1).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| {
+                b.bbox
+                    .x1
+                    .partial_cmp(&a.bbox.x1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
     });
 
     let mut changed = true;
@@ -310,7 +335,12 @@ fn sort_manga_order(mut regions: Vec<TextRegion>) -> Vec<TextRegion> {
         let by = (b.bbox.y1 + b.bbox.y2) * 0.5;
         ay.partial_cmp(&by)
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| b.bbox.x1.partial_cmp(&a.bbox.x1).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| {
+                b.bbox
+                    .x1
+                    .partial_cmp(&a.bbox.x1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
     });
 
     let mut rows: Vec<Row> = Vec::new();
@@ -330,7 +360,12 @@ fn sort_manga_order(mut regions: Vec<TextRegion>) -> Vec<TextRegion> {
         a.y_min
             .partial_cmp(&b.y_min)
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.bbox().x2.partial_cmp(&b.bbox().x2).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| {
+                a.bbox()
+                    .x2
+                    .partial_cmp(&b.bbox().x2)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
     });
 
     let mut out = Vec::new();
@@ -341,7 +376,12 @@ fn sort_manga_order(mut regions: Vec<TextRegion>) -> Vec<TextRegion> {
             let bx = (b.bbox.x1 + b.bbox.x2) * 0.5;
             bx.partial_cmp(&ax)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.bbox.y1.partial_cmp(&b.bbox.y1).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| {
+                    a.bbox
+                        .y1
+                        .partial_cmp(&b.bbox.y1)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
         });
         out.extend(row.items);
     }
@@ -390,13 +430,7 @@ fn occupied_row_bands(
 /// Inclusive x range `[min_x, max_x)` of non-zero mask pixels in rows
 /// `[y1, y2)` inside the column window `[x1, x2)`, or `None` when the window
 /// has no mask pixel in those rows.
-fn occupied_x_range(
-    mask: &GrayImage,
-    x1: u32,
-    x2: u32,
-    y1: u32,
-    y2: u32,
-) -> Option<(u32, u32)> {
+fn occupied_x_range(mask: &GrayImage, x1: u32, x2: u32, y1: u32, y2: u32) -> Option<(u32, u32)> {
     let mut min_x = u32::MAX;
     let mut max_x = 0u32;
     for y in y1..y2 {
@@ -477,11 +511,7 @@ pub fn split_tall_regions(regions: Vec<TextRegion>, mask: &GrayImage) -> Vec<Tex
 /// - Noise filter: boxes whose min side is < 12px are removed.
 /// - Merge: nearby/stacked boxes of the same class are unioned.
 /// - Order: top-to-bottom, right-to-left (manga reading order).
-pub fn group_and_order(
-    regions: Vec<DetectedRegion>,
-    _width: u32,
-    _height: u32,
-) -> Vec<TextRegion> {
+pub fn group_and_order(regions: Vec<DetectedRegion>, _width: u32, _height: u32) -> Vec<TextRegion> {
     let filtered: Vec<DetectedRegion> = regions
         .into_iter()
         .filter(|r| min_side(&r.bbox) >= 12.0 && !r.bbox.is_empty())
@@ -510,7 +540,14 @@ mod tests {
         }
     }
 
-    fn det_conf(x1: f32, y1: f32, x2: f32, y2: f32, class: RegionClass, conf: f32) -> DetectedRegion {
+    fn det_conf(
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        class: RegionClass,
+        conf: f32,
+    ) -> DetectedRegion {
         DetectedRegion {
             bbox: BBox::new(x1, y1, x2, y2),
             confidence: conf,
@@ -539,8 +576,16 @@ mod tests {
 
     #[test]
     fn nms_suppresses_overlap_same_class() {
-        let a = DetectedRegion { bbox: BBox::new(10., 10., 110., 60.), confidence: 0.9, class: RegionClass::Speech };
-        let b = DetectedRegion { bbox: BBox::new(12., 12., 112., 62.), confidence: 0.8, class: RegionClass::Speech };
+        let a = DetectedRegion {
+            bbox: BBox::new(10., 10., 110., 60.),
+            confidence: 0.9,
+            class: RegionClass::Speech,
+        };
+        let b = DetectedRegion {
+            bbox: BBox::new(12., 12., 112., 62.),
+            confidence: 0.8,
+            class: RegionClass::Speech,
+        };
         let out = nms(vec![b.clone(), a.clone()], 0.5);
         assert_eq!(out.len(), 1);
         assert!((out[0].confidence - 0.9).abs() < 1e-6);
@@ -548,8 +593,16 @@ mod tests {
 
     #[test]
     fn nms_keeps_different_classes() {
-        let a = DetectedRegion { bbox: BBox::new(10., 10., 110., 60.), confidence: 0.9, class: RegionClass::Speech };
-        let b = DetectedRegion { bbox: BBox::new(12., 12., 112., 62.), confidence: 0.8, class: RegionClass::Narration };
+        let a = DetectedRegion {
+            bbox: BBox::new(10., 10., 110., 60.),
+            confidence: 0.9,
+            class: RegionClass::Speech,
+        };
+        let b = DetectedRegion {
+            bbox: BBox::new(12., 12., 112., 62.),
+            confidence: 0.8,
+            class: RegionClass::Narration,
+        };
         let out = nms(vec![a, b], 0.5);
         assert_eq!(out.len(), 2);
     }
@@ -582,7 +635,11 @@ mod tests {
         let top_right = det(700.0, 100.0, 900.0, 160.0, RegionClass::Speech);
         let top_left = det(100.0, 100.0, 300.0, 160.0, RegionClass::Speech);
         let bottom_right = det(700.0, 400.0, 900.0, 460.0, RegionClass::Speech);
-        let out = group_and_order(vec![top_left.clone(), bottom_right.clone(), top_right.clone()], 1000, 1000);
+        let out = group_and_order(
+            vec![top_left.clone(), bottom_right.clone(), top_right.clone()],
+            1000,
+            1000,
+        );
         assert_eq!(out.len(), 3);
         // top row rightmost first
         assert!(out[0].bbox.x1 > 600.0);
@@ -679,7 +736,11 @@ mod tests {
             })
             .collect();
         let out = group_and_order(columns, 1000, 1000);
-        assert_eq!(out.len(), 4, "adjacent vertical columns must not be merged: {out:?}");
+        assert_eq!(
+            out.len(),
+            4,
+            "adjacent vertical columns must not be merged: {out:?}"
+        );
     }
 
     /// Vertical fragments stacked inside the *same* column still merge (regression guard).
@@ -688,7 +749,11 @@ mod tests {
         let top = det(100.0, 100.0, 140.0, 200.0, RegionClass::Speech);
         let bottom = det(100.0, 210.0, 140.0, 300.0, RegionClass::Speech);
         let out = group_and_order(vec![top, bottom], 1000, 1000);
-        assert_eq!(out.len(), 1, "same-column vertical segments should merge: {out:?}");
+        assert_eq!(
+            out.len(),
+            1,
+            "same-column vertical segments should merge: {out:?}"
+        );
         assert!((out[0].bbox.y1 - 100.0).abs() < 1e-3);
         assert!((out[0].bbox.y2 - 300.0).abs() < 1e-3);
     }
@@ -710,7 +775,11 @@ mod tests {
         let narration = det_conf(100.0, 100.0, 200.0, 160.0, RegionClass::Narration, 0.7);
         let speech = det_conf(105.0, 102.0, 205.0, 162.0, RegionClass::Speech, 0.9);
         let out = group_and_order(vec![narration, speech], 1000, 1000);
-        assert_eq!(out.len(), 1, "near-identical cross-class boxes must dedupe: {out:?}");
+        assert_eq!(
+            out.len(),
+            1,
+            "near-identical cross-class boxes must dedupe: {out:?}"
+        );
         assert_eq!(out[0].class, RegionClass::Speech);
         assert!((out[0].confidence - 0.9).abs() < 1e-6);
     }
@@ -724,7 +793,10 @@ mod tests {
         let b = group_and_order(vec![speech, narration], 1000, 1000);
         assert_eq!(a.len(), 1, "identical cross-class boxes must dedupe: {a:?}");
         assert_eq!(b.len(), 1, "identical cross-class boxes must dedupe: {b:?}");
-        assert_eq!(a[0].class, b[0].class, "tie-break must not depend on input order");
+        assert_eq!(
+            a[0].class, b[0].class,
+            "tie-break must not depend on input order"
+        );
         assert_eq!(a[0].class, RegionClass::Speech);
     }
 
@@ -743,7 +815,11 @@ mod tests {
         let narration = det_conf(100.0, 100.0, 200.0, 160.0, RegionClass::Narration, 0.7);
         let speech = det_conf(180.0, 100.0, 280.0, 160.0, RegionClass::Speech, 0.9);
         let out = group_and_order(vec![narration, speech], 1000, 1000);
-        assert_eq!(out.len(), 2, "low IoU cross-class boxes must both survive: {out:?}");
+        assert_eq!(
+            out.len(),
+            2,
+            "low IoU cross-class boxes must both survive: {out:?}"
+        );
     }
 
     #[test]
@@ -799,11 +875,19 @@ mod tests {
         let mask = band_mask(
             200,
             1600,
-            &[(10, 100, 190, 300), (10, 500, 190, 700), (10, 900, 190, 1100)],
+            &[
+                (10, 100, 190, 300),
+                (10, 500, 190, 700),
+                (10, 900, 190, 1100),
+            ],
         );
         let strip = text_region(10.0, 80.0, 190.0, 1150.0, RegionClass::Speech, 0.8);
         let out = split_tall_regions(vec![strip], &mask);
-        assert_eq!(out.len(), 3, "three mask bands must give three regions: {out:?}");
+        assert_eq!(
+            out.len(),
+            3,
+            "three mask bands must give three regions: {out:?}"
+        );
         let ys: Vec<(f32, f32)> = out.iter().map(|r| (r.bbox.y1, r.bbox.y2)).collect();
         assert_eq!(ys, vec![(100.0, 300.0), (500.0, 700.0), (900.0, 1100.0)]);
     }
@@ -827,17 +911,17 @@ mod tests {
 
     #[test]
     fn split_tall_regions_ignores_wide_or_short_regions() {
-        let mask = band_mask(
-            500,
-            400,
-            &[(10, 100, 490, 150), (10, 250, 490, 300)],
-        );
+        let mask = band_mask(500, 400, &[(10, 100, 490, 150), (10, 250, 490, 300)]);
         // Wide box (height <= width * 2) with a clear mask gap.
         let wide = text_region(10.0, 50.0, 490.0, 350.0, RegionClass::Speech, 0.9);
         // Tall ratio but below the 200px minimum height.
         let short = text_region(10.0, 50.0, 60.0, 190.0, RegionClass::Speech, 0.9);
         let out = split_tall_regions(vec![wide.clone(), short.clone()], &mask);
-        assert_eq!(out.len(), 2, "neither box qualifies as a tall strip: {out:?}");
+        assert_eq!(
+            out.len(),
+            2,
+            "neither box qualifies as a tall strip: {out:?}"
+        );
         assert!(out.contains(&wide));
         assert!(out.contains(&short));
     }

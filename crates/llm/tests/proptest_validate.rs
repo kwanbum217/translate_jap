@@ -48,8 +48,7 @@ fn valid_korean_fragment() -> impl Strategy<Value = String> {
 }
 
 fn valid_korean_text() -> impl Strategy<Value = String> {
-    prop::collection::vec(valid_korean_fragment(), 1..4)
-        .prop_map(|v| v.join(" "))
+    prop::collection::vec(valid_korean_fragment(), 1..4).prop_map(|v| v.join(" "))
 }
 
 // Mixed strings covering Hangul / hiragana / katakana / hanja / ASCII.
@@ -71,11 +70,10 @@ fn id_ko_pair() -> impl Strategy<Value = (i64, String)> {
 }
 
 fn id_ko_list() -> impl Strategy<Value = Vec<(i64, String)>> {
-    prop::collection::vec(id_ko_pair(), 1..4)
-        .prop_map(|v| {
-            let mut seen = std::collections::BTreeSet::new();
-            v.into_iter().filter(|(id, _)| seen.insert(*id)).collect()
-        })
+    prop::collection::vec(id_ko_pair(), 1..4).prop_map(|v| {
+        let mut seen = std::collections::BTreeSet::new();
+        v.into_iter().filter(|(id, _)| seen.insert(*id)).collect()
+    })
 }
 
 fn region_text() -> impl Strategy<Value = String> {
@@ -88,24 +86,23 @@ fn region_text() -> impl Strategy<Value = String> {
 }
 
 fn input_strategy() -> impl Strategy<Value = PageInput> {
-    prop::collection::vec((0i64..21, region_text()), 1..4)
-        .prop_map(|v| {
-            let mut seen = std::collections::BTreeSet::new();
-            let regions = v
-                .into_iter()
-                .filter(|(id, _)| seen.insert(*id))
-                .map(|(id, jp)| RegionInput {
-                    id,
-                    jp,
-                    class: "speech".into(),
-                })
-                .collect();
-            PageInput {
-                regions,
-                glossary: vec![],
-                previous: vec![],
-            }
-        })
+    prop::collection::vec((0i64..21, region_text()), 1..4).prop_map(|v| {
+        let mut seen = std::collections::BTreeSet::new();
+        let regions = v
+            .into_iter()
+            .filter(|(id, _)| seen.insert(*id))
+            .map(|(id, jp)| RegionInput {
+                id,
+                jp,
+                class: "speech".into(),
+            })
+            .collect();
+        PageInput {
+            regions,
+            glossary: vec![],
+            previous: vec![],
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------

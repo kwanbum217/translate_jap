@@ -105,7 +105,11 @@ impl Detector {
             if bbox.is_empty() {
                 continue;
             }
-            regions.push(DetectedRegion { bbox, confidence: conf, class });
+            regions.push(DetectedRegion {
+                bbox,
+                confidence: conf,
+                class,
+            });
         }
 
         let before_nms = regions.len();
@@ -119,7 +123,11 @@ impl Detector {
             for x in 0..INPUT_SIZE as usize {
                 let v = seg[[0, 0, y, x]];
                 let val = (255.0 * v).round();
-                let px = if val < MASK_THRESHOLD { 0u8 } else { val.clamp(0.0, 255.0) as u8 };
+                let px = if val < MASK_THRESHOLD {
+                    0u8
+                } else {
+                    val.clamp(0.0, 255.0) as u8
+                };
                 mask_small.put_pixel(x as u32, y as u32, image::Luma([px]));
             }
         }
@@ -128,7 +136,12 @@ impl Detector {
             .into_luma8();
 
         let ms = t0.elapsed().as_millis();
-        debug!(raw_boxes = before_nms, kept = regions.len(), ms = ms, "detector inference done");
+        debug!(
+            raw_boxes = before_nms,
+            kept = regions.len(),
+            ms = ms,
+            "detector inference done"
+        );
 
         Ok(DetectionOutput { regions, mask })
     }
@@ -169,15 +182,25 @@ pub(crate) fn decode_blk(
         }
         let score0 = blk[[0, i, 5]];
         let score1 = blk[[0, i, 6]];
-        let class = if score1 > score0 { RegionClass::Narration } else { RegionClass::Speech };
+        let class = if score1 > score0 {
+            RegionClass::Narration
+        } else {
+            RegionClass::Speech
+        };
         let cx = blk[[0, i, 0]] * w_ratio;
         let cy = blk[[0, i, 1]] * h_ratio;
         let bw = blk[[0, i, 2]] * w_ratio;
         let bh = blk[[0, i, 3]] * h_ratio;
         let bbox = BBox::new(cx - bw / 2.0, cy - bh / 2.0, cx + bw / 2.0, cy + bh / 2.0)
             .clamp(orig_w as f32, orig_h as f32);
-        if bbox.is_empty() { continue; }
-        regions.push(DetectedRegion { bbox, confidence: conf, class });
+        if bbox.is_empty() {
+            continue;
+        }
+        regions.push(DetectedRegion {
+            bbox,
+            confidence: conf,
+            class,
+        });
     }
     regions
 }
@@ -187,7 +210,10 @@ pub(crate) fn decode_blk(
 pub(crate) fn decode_seg_mask(seg: &ndarray::ArrayViewD<'_, f32>) -> Result<GrayImage> {
     let shape = seg.shape();
     if shape.len() != 4 || shape[0] != 1 || shape[1] != 1 {
-        return Err(MlError::InvalidModel(format!("unexpected seg shape {:?}", shape)));
+        return Err(MlError::InvalidModel(format!(
+            "unexpected seg shape {:?}",
+            shape
+        )));
     }
     let h = shape[2];
     let w = shape[3];
@@ -196,7 +222,11 @@ pub(crate) fn decode_seg_mask(seg: &ndarray::ArrayViewD<'_, f32>) -> Result<Gray
         for x in 0..w {
             let v = seg[[0, 0, y, x]];
             let val = (255.0 * v).round();
-            let px = if val < MASK_THRESHOLD { 0u8 } else { val.clamp(0.0, 255.0) as u8 };
+            let px = if val < MASK_THRESHOLD {
+                0u8
+            } else {
+                val.clamp(0.0, 255.0) as u8
+            };
             mask.put_pixel(x as u32, y as u32, image::Luma([px]));
         }
     }
@@ -213,11 +243,21 @@ mod tests {
         // [1,2,7]
         let mut a = ArrayD::<f32>::zeros(ndarray::IxDyn(&[1, 2, 7]));
         // box 0: speech
-        a[[0,0,0]] = 512.0; a[[0,0,1]] = 512.0; a[[0,0,2]] = 100.0; a[[0,0,3]] = 200.0;
-        a[[0,0,4]] = 0.9; a[[0,0,5]] = 0.8; a[[0,0,6]] = 0.1;
+        a[[0, 0, 0]] = 512.0;
+        a[[0, 0, 1]] = 512.0;
+        a[[0, 0, 2]] = 100.0;
+        a[[0, 0, 3]] = 200.0;
+        a[[0, 0, 4]] = 0.9;
+        a[[0, 0, 5]] = 0.8;
+        a[[0, 0, 6]] = 0.1;
         // box 1: low conf
-        a[[0,1,0]] = 100.0; a[[0,1,1]] = 100.0; a[[0,1,2]] = 50.0; a[[0,1,3]] = 50.0;
-        a[[0,1,4]] = 0.1; a[[0,1,5]] = 0.1; a[[0,1,6]] = 0.9;
+        a[[0, 1, 0]] = 100.0;
+        a[[0, 1, 1]] = 100.0;
+        a[[0, 1, 2]] = 50.0;
+        a[[0, 1, 3]] = 50.0;
+        a[[0, 1, 4]] = 0.1;
+        a[[0, 1, 5]] = 0.1;
+        a[[0, 1, 6]] = 0.9;
         let out = decode_blk(&a.view().into_dyn(), 1024, 1024, 0.4);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].class, RegionClass::Speech);
@@ -227,8 +267,13 @@ mod tests {
     #[test]
     fn blk_parsing_maps_narration() {
         let mut a = ArrayD::<f32>::zeros(ndarray::IxDyn(&[1, 1, 7]));
-        a[[0,0,0]] = 100.0; a[[0,0,1]] = 100.0; a[[0,0,2]] = 50.0; a[[0,0,3]] = 50.0;
-        a[[0,0,4]] = 0.8; a[[0,0,5]] = 0.1; a[[0,0,6]] = 0.9;
+        a[[0, 0, 0]] = 100.0;
+        a[[0, 0, 1]] = 100.0;
+        a[[0, 0, 2]] = 50.0;
+        a[[0, 0, 3]] = 50.0;
+        a[[0, 0, 4]] = 0.8;
+        a[[0, 0, 5]] = 0.1;
+        a[[0, 0, 6]] = 0.9;
         let out = decode_blk(&a.view().into_dyn(), 1024, 1024, 0.4);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].class, RegionClass::Narration);
@@ -237,14 +282,14 @@ mod tests {
     #[test]
     fn seg_threshold_applies() {
         let mut a = ArrayD::<f32>::zeros(ndarray::IxDyn(&[1, 1, 2, 2]));
-        a[[0,0,0,0]] = 0.0;
-        a[[0,0,0,1]] = 0.5;   // 128
-        a[[0,0,1,0]] = 0.1;   // 26 -> 0
-        a[[0,0,1,1]] = 1.0;   // 255
+        a[[0, 0, 0, 0]] = 0.0;
+        a[[0, 0, 0, 1]] = 0.5; // 128
+        a[[0, 0, 1, 0]] = 0.1; // 26 -> 0
+        a[[0, 0, 1, 1]] = 1.0; // 255
         let m = decode_seg_mask(&a.view().into_dyn()).unwrap();
-        assert_eq!(m.get_pixel(0,0)[0], 0);
-        assert_eq!(m.get_pixel(1,0)[0], 128);
-        assert_eq!(m.get_pixel(0,1)[0], 0);
-        assert_eq!(m.get_pixel(1,1)[0], 255);
+        assert_eq!(m.get_pixel(0, 0)[0], 0);
+        assert_eq!(m.get_pixel(1, 0)[0], 128);
+        assert_eq!(m.get_pixel(0, 1)[0], 0);
+        assert_eq!(m.get_pixel(1, 1)[0], 255);
     }
 }
