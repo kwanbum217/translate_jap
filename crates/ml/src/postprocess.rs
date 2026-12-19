@@ -169,7 +169,14 @@ fn should_merge(a: &DetectedRegion, b: &DetectedRegion) -> bool {
     // stronger x overlap than stacked horizontal lines.
     let tall_pair = is_tall(&a.bbox) && is_tall(&b.bbox);
     let x_ov_min = if tall_pair { 0.6 } else { 0.3 };
-    if x_ov >= x_ov_min && vgap <= (avg_h * 0.75).max(18.0) {
+    // A cut column leaves a gap well under one character width (~ the column
+    // width); a gap of half a column or more separates different balloons.
+    let max_vgap = if tall_pair {
+        (avg_w * 0.4).max(18.0)
+    } else {
+        (avg_h * 0.75).max(18.0)
+    };
+    if x_ov >= x_ov_min && vgap <= max_vgap {
         return true;
     }
     // Side-by-side fragments: only for horizontal text. Adjacent vertical columns
@@ -673,6 +680,44 @@ mod tests {
             .iter()
             .any(|r| r.bbox.y2 >= 800.0 && r.bbox.height() >= 790.0));
         assert!(out.iter().any(|r| r.bbox.y1 >= 1100.0));
+    }
+
+    #[test]
+    fn group_and_order_keeps_stacked_vertical_bubbles_separate() {
+        // Real detector output for page 33: three vertical-text balloons stacked
+        // in one column, 41px and 98px apart. They are separate balloons, and
+        // merging them made OCR read garbage and the translation spill out of
+        // the first balloon while the others were erased and left empty.
+        let out = group_and_order(
+            vec![
+                narration(552.0, 128.0, 634.0, 287.0, 0.96),
+                narration(561.0, 385.0, 641.0, 573.0, 0.92),
+                narration(569.0, 614.0, 668.0, 806.0, 0.96),
+            ],
+            1200,
+            1819,
+        );
+        assert_eq!(
+            out.len(),
+            3,
+            "{:?}",
+            out.iter().map(|r| r.bbox).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn group_and_order_still_merges_a_vertical_column_split_by_a_thin_gap() {
+        // One vertical text column that the detector cut in two with a gap far
+        // smaller than a character width must stay a single region.
+        let out = group_and_order(
+            vec![
+                narration(100.0, 100.0, 180.0, 300.0, 0.9),
+                narration(102.0, 310.0, 182.0, 500.0, 0.9),
+            ],
+            600,
+            800,
+        );
+        assert_eq!(out.len(), 1);
     }
 
     #[test]
