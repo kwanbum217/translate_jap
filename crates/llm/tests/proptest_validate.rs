@@ -101,6 +101,7 @@ fn input_strategy() -> impl Strategy<Value = PageInput> {
             regions,
             glossary: vec![],
             previous: vec![],
+            memory: Vec::new(),
         }
     })
 }
@@ -298,6 +299,7 @@ proptest! {
             }],
             glossary: vec![],
             previous: vec![],
+            memory: Vec::new(),
         };
         let ko = "이".repeat(n);
         let content = response_content(&[(0, ko)]);

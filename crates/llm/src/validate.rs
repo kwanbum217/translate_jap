@@ -856,6 +856,7 @@ mod tests {
             }],
             glossary,
             previous: Vec::new(),
+            memory: Vec::new(),
         };
         let run = |input: &crate::PageInput, ko: &str| {
             validate_response_for_input(
@@ -1091,6 +1092,7 @@ mod tests {
             }],
             glossary: Vec::new(),
             previous: Vec::new(),
+            memory: Vec::new(),
         };
         let content = r#"{"translations":[{"id":0,"ko":"안녕.\n좋은 아침이야."}]}"#;
         let got = validate_response_for_input(content, &input);

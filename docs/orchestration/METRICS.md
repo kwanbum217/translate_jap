@@ -145,4 +145,5 @@
 | `77-builder-proptest-llm` | `openrouter/~recursive/flint-latest:free` | 핵심(llm) | 2026-12-19 |  |  | 2026-12-19 | Y | 0 | 0 | +14 | 검증기 반례 없음 |
 | `72/73/78/79 reviewer-*` | nemotron-3.5-super-vl·3-ultra(무료) / 78·79는 `openrouter/deepseek/deepseek-v4.1-flash-1214`(유료, 사용자 허용) | 탐색 | 2026-12-19 |  |  |  | N | 2 | 0 | 0 | 72 오판·73 부적절안 기각, 78/79는 web_search 402로 HF API로 대체 |
 | `coordinator: GarbledText + 전송 재시도 + 기본 모델` | Claude Sonnet 5.5 | 핵심(llm,core) | 2026-12-19 |  |  | 2026-12-19 | Y | 0 | 0 | +11 llm, +1 core | 36p 36/0 실측으로 검증 |
+| `coordinator: 번역 메모리(llm+server)` | Claude Sonnet 5.5 | 핵심(llm) | 2026-12-19 |  |  | 2026-12-19 | Y | 0 | 0 | +18 llm, +5 server | 36p 실측 일관성 0.897→1.000 |
 | `<spec> / ctx_xxx` | `<model>` | 탐색/일상/핵심 |  |  |  |  | Y/N |  |  | +n / -0 |  |

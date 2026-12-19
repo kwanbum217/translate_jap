@@ -124,12 +124,87 @@ struct EngineInner {
     lama: Option<Arc<ml::Lama>>,
     ollama: llm::OllamaClient,
     llm_semaphore: Arc<Semaphore>,
+    memory: MemorySettings,
 }
 
 /// Translation engine shared by the CLI and the HTTP job manager.
 ///
 /// Cheap to clone; all clones share one LLM semaphore (permit = 1) so at
 /// most one Ollama request is ever in flight, across pages and jobs.
+/// Env switch for the translation memory (`0`/`off`/`false`/`no` disable it).
+const MEMORY_ENV: &str = "TRANSLATE_JAP_TM";
+/// Env override of the Ollama embedding model used for fuzzy memory matches.
+const EMBED_MODEL_ENV: &str = "TRANSLATE_JAP_EMBED_MODEL";
+const DEFAULT_EMBED_MODEL: &str = "bge-m3";
+
+/// Translation memory settings, read once when the engine is built.
+#[derive(Debug, Clone)]
+struct MemorySettings {
+    enabled: bool,
+    embed_model: String,
+}
+
+impl MemorySettings {
+    fn from_env() -> Self {
+        let embed_model = std::env::var(EMBED_MODEL_ENV)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| DEFAULT_EMBED_MODEL.to_string());
+        Self {
+            enabled: parse_memory_enabled(std::env::var(MEMORY_ENV).ok().as_deref()),
+            embed_model,
+        }
+    }
+}
+
+/// Unset or any value other than a "no" keeps the memory on.
+fn parse_memory_enabled(value: Option<&str>) -> bool {
+    match value.map(|v| v.trim().to_ascii_lowercase()) {
+        Some(v) => !matches!(v.as_str(), "0" | "off" | "false" | "no"),
+        None => true,
+    }
+}
+
+/// `(jp, ko)` pairs of translated regions on the book's pages other than
+/// `exclude_pages` (the pages being translated).
+fn memory_pairs(
+    store: &Store,
+    book_id: &str,
+    exclude_pages: &std::collections::HashSet<String>,
+) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    for page in store.list_pages(book_id)? {
+        if exclude_pages.contains(&page.id) {
+            continue;
+        }
+        for region in store.list_regions(&page.id)? {
+            let jp = region.jp.as_deref().map(str::trim).unwrap_or_default();
+            let ko = region.ko.as_deref().map(str::trim).unwrap_or_default();
+            if !jp.is_empty() && !ko.is_empty() {
+                out.push((jp.to_string(), ko.to_string()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// KV-cache key of one embedded text.
+fn embed_cache_key(model: &str, text: &str) -> String {
+    format!(
+        "embed:{model}:{}",
+        translate_jap_core::hash::sha256_hex_str(text)
+    )
+}
+
+fn encode_vector(v: &[f32]) -> String {
+    serde_json::to_string(v).unwrap_or_default()
+}
+
+fn decode_vector(s: &str) -> Option<Vec<f32>> {
+    serde_json::from_str(s).ok()
+}
+
 /// Unit tests of this crate point the LLM at a closed port, so the client's
 /// connection retries must not sleep there (the retry loop itself is covered in
 /// `translate-jap-llm`). Production keeps the client's default delay.
@@ -652,6 +727,7 @@ impl PageEngine {
                 lama: Some(lama),
                 ollama,
                 llm_semaphore: Arc::new(Semaphore::new(1)),
+                memory: MemorySettings::from_env(),
             }),
         })
     }
@@ -713,6 +789,7 @@ impl PageEngine {
                 lama,
                 ollama,
                 llm_semaphore: Arc::new(Semaphore::new(1)),
+                memory: MemorySettings::from_env(),
             }),
         })
     }
@@ -1376,6 +1453,118 @@ impl PageEngine {
         kos[start..].to_vec()
     }
 
+    /// Reference translations for `targets`: identical earlier lines of the book
+    /// and, when the embedding model answers, similar ones. Best effort: any
+    /// failure falls back to exact matches (or nothing) and never fails the page.
+    async fn build_memory(&self, book_id: &str, targets: &[Region]) -> Vec<llm::MemoryItem> {
+        let settings = &self.inner.memory;
+        if !settings.enabled || targets.is_empty() {
+            return Vec::new();
+        }
+        let exclude: std::collections::HashSet<String> =
+            targets.iter().map(|r| r.page_id.clone()).collect();
+        let pairs = match memory_pairs(self.store(), book_id, &exclude) {
+            Ok(p) if !p.is_empty() => p,
+            Ok(_) => return Vec::new(),
+            Err(e) => {
+                tracing::warn!(error = %e, "translation memory unavailable");
+                return Vec::new();
+            }
+        };
+        let texts: Vec<String> = targets
+            .iter()
+            .map(|r| r.jp.clone().unwrap_or_default())
+            .collect();
+        let plain_queries: Vec<llm::MemoryQuery> = texts
+            .iter()
+            .map(|t| llm::MemoryQuery {
+                text: t.clone(),
+                vector: None,
+            })
+            .collect();
+        let plain_candidates: Vec<llm::MemoryCandidate> = pairs
+            .iter()
+            .map(|(src, dst)| llm::MemoryCandidate {
+                src: src.clone(),
+                dst: dst.clone(),
+                vector: None,
+            })
+            .collect();
+        match self.embed_for_memory(&texts, &pairs).await {
+            Ok((query_vectors, candidate_vectors)) => {
+                let queries: Vec<llm::MemoryQuery> = plain_queries
+                    .into_iter()
+                    .zip(query_vectors)
+                    .map(|(q, v)| llm::MemoryQuery {
+                        vector: Some(v),
+                        ..q
+                    })
+                    .collect();
+                let candidates: Vec<llm::MemoryCandidate> = plain_candidates
+                    .into_iter()
+                    .zip(candidate_vectors)
+                    .map(|(c, v)| llm::MemoryCandidate {
+                        vector: Some(v),
+                        ..c
+                    })
+                    .collect();
+                llm::select_memory(&queries, &candidates)
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "embeddings unavailable; using exact translation-memory matches only");
+                llm::select_memory(&plain_queries, &plain_candidates)
+            }
+        }
+    }
+
+    /// Vectors for the page's source lines and for each memory candidate. Candidate
+    /// vectors come from the KV cache; the missing ones are embedded together with
+    /// the page lines in one request and cached.
+    async fn embed_for_memory(
+        &self,
+        queries: &[String],
+        pairs: &[(String, String)],
+    ) -> Result<(Vec<Vec<f32>>, Vec<Vec<f32>>)> {
+        let model = &self.inner.memory.embed_model;
+        let mut candidate_vectors: Vec<Option<Vec<f32>>> = Vec::with_capacity(pairs.len());
+        let mut missing: Vec<String> = Vec::new();
+        for (src, _) in pairs {
+            let cached = self
+                .store()
+                .cache_get(&embed_cache_key(model, src))?
+                .and_then(|v| decode_vector(&v));
+            if cached.is_none() && !missing.contains(src) {
+                missing.push(src.clone());
+            }
+            candidate_vectors.push(cached);
+        }
+        let mut batch: Vec<String> = queries.to_vec();
+        batch.extend(missing.iter().cloned());
+        let mut vectors = self
+            .inner
+            .ollama
+            .embed(model, &batch)
+            .await
+            .map_err(|e| Error::Other(format!("embed failed: {e}")))?;
+        let fresh = vectors.split_off(queries.len());
+        let query_vectors = vectors;
+        for (text, vector) in missing.iter().zip(fresh) {
+            let _ = self
+                .store()
+                .cache_put(&embed_cache_key(model, text), &encode_vector(&vector));
+            for (i, (src, _)) in pairs.iter().enumerate() {
+                if src == text && candidate_vectors[i].is_none() {
+                    candidate_vectors[i] = Some(vector.clone());
+                }
+            }
+        }
+        let candidate_vectors = candidate_vectors
+            .into_iter()
+            .map(|v| v.ok_or_else(|| Error::Other("missing candidate embedding".into())))
+            .collect::<Result<Vec<_>>>()?;
+        Ok((query_vectors, candidate_vectors))
+    }
+
     /// Translate `targets` through the LLM (or translation cache).
     /// Returns `(region_idx, ko)` pairs plus whether the cache was hit.
     async fn translate_targets(
@@ -1412,6 +1601,7 @@ impl PageEngine {
                 .collect(),
             glossary: matched,
             previous,
+            memory: Vec::new(),
         };
         let expected_ids: Vec<i64> = input.regions.iter().map(|r| r.id).collect();
         let cache_key = llm::cache_key(&self.inner.config.ollama_model, &input);
@@ -1424,6 +1614,14 @@ impl PageEngine {
                 tracing::warn!(key = %cache_key, "translation cache value unusable; re-translating");
             }
         }
+
+        // Reference translations of identical/similar earlier lines (not part of
+        // the cache key, so a cache hit above never pays for the lookup).
+        let mut input = input;
+        input.memory = tokio::select! {
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+            memory = self.build_memory(book_id, targets) => memory,
+        };
 
         // Single in-flight LLM request across all pages/jobs.
         let permit = tokio::select! {
@@ -2006,6 +2204,134 @@ mod tests {
         assert!(matches!(err, Err(Error::NotFound(_))), "got: {err:?}");
     }
 
+    // -- translation memory ------------------------------------------------
+
+    fn seed_page_with_pairs(
+        store: &Store,
+        book_id: &str,
+        idx: i32,
+        pairs: &[(&str, Option<&str>)],
+    ) -> String {
+        let page = store
+            .insert_page_parts(book_id, idx, &format!("books/x/pages/{idx:03}.png"), 10, 10)
+            .unwrap();
+        let regions: Vec<NewRegion> = pairs
+            .iter()
+            .enumerate()
+            .map(|(i, (jp, ko))| {
+                let mut r = NewRegion::new(
+                    i as i32,
+                    BBox::new(0.0, 0.0, 10.0, 10.0),
+                    RegionClass::Speech,
+                );
+                r.jp = Some(jp.to_string());
+                r.ko = ko.map(str::to_string);
+                r
+            })
+            .collect();
+        store.upsert_regions(&page.id, &regions).unwrap();
+        page.id
+    }
+
+    #[test]
+    fn memory_enabled_parses_the_env_value() {
+        assert!(parse_memory_enabled(None));
+        for on in ["1", "on", "true", "yes", "", " 1 "] {
+            assert!(parse_memory_enabled(Some(on)), "{on:?}");
+        }
+        for off in ["0", "off", "OFF", "false", "No", " 0 "] {
+            assert!(!parse_memory_enabled(Some(off)), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn memory_pairs_collects_translated_regions_of_other_pages_of_the_same_book() {
+        let store = Store::open_in_memory().unwrap();
+        let book = store.create_book("A", None).unwrap();
+        let other = store.create_book("B", None).unwrap();
+        let p0 = seed_page_with_pairs(
+            &store,
+            &book.id,
+            0,
+            &[
+                ("逃げろ！", Some("도망쳐!")),
+                ("未訳", None),
+                ("空訳", Some("  ")),
+            ],
+        );
+        let p1 = seed_page_with_pairs(&store, &book.id, 1, &[("逃げろ！", Some("달아나!"))]);
+        seed_page_with_pairs(&store, &other.id, 0, &[("別の本", Some("다른 책"))]);
+
+        let exclude: std::collections::HashSet<String> = [p1.clone()].into();
+        let pairs = memory_pairs(&store, &book.id, &exclude).unwrap();
+        assert_eq!(pairs, vec![("逃げろ！".to_string(), "도망쳐!".to_string())]);
+        let none: std::collections::HashSet<String> = [p0, p1].into();
+        assert!(memory_pairs(&store, &book.id, &none).unwrap().is_empty());
+    }
+
+    #[test]
+    fn embedding_vectors_round_trip_and_cache_keys_depend_on_model_and_text() {
+        let v = vec![0.25_f32, -1.5, 3.0];
+        assert_eq!(decode_vector(&encode_vector(&v)), Some(v));
+        assert_eq!(decode_vector("not json"), None);
+        assert_ne!(
+            embed_cache_key("bge-m3", "あ"),
+            embed_cache_key("bge-m3", "い")
+        );
+        assert_ne!(
+            embed_cache_key("bge-m3", "あ"),
+            embed_cache_key("other", "あ")
+        );
+        assert_eq!(
+            embed_cache_key("bge-m3", "あ"),
+            embed_cache_key("bge-m3", "あ")
+        );
+    }
+
+    #[tokio::test]
+    async fn build_memory_returns_exact_pairs_even_when_embeddings_fail() {
+        // The Ollama port is closed, so every embed call fails: exact matches stay.
+        let (engine, store, _cfg) = deferred_engine("tm-exact");
+        let book = store.create_book("T", None).unwrap();
+        seed_page_with_pairs(
+            &store,
+            &book.id,
+            0,
+            &[
+                ("逃げろ！", Some("도망쳐!")),
+                ("関係ない", Some("상관없어")),
+            ],
+        );
+        let p1 = seed_page_with_pairs(&store, &book.id, 1, &[("逃げろ！", None)]);
+        let target = core_region(&p1, 0, "逃げろ！");
+        let started = std::time::Instant::now();
+        let memory = engine.build_memory(&book.id, &[target]).await;
+        assert_eq!(
+            memory,
+            vec![llm::MemoryItem {
+                src: "逃げろ！".into(),
+                dst: "도망쳐!".into()
+            }]
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn build_memory_is_empty_without_candidates_or_targets() {
+        let (engine, store, _cfg) = deferred_engine("tm-empty");
+        let book = store.create_book("T", None).unwrap();
+        let p0 = seed_page_with_pairs(&store, &book.id, 0, &[("逃げろ！", None)]);
+        assert!(engine
+            .build_memory(&book.id, &[core_region(&p0, 0, "逃げろ！")])
+            .await
+            .is_empty());
+        assert!(engine.build_memory(&book.id, &[]).await.is_empty());
+    }
+
     #[tokio::test]
     async fn translate_targets_cache_hit_skips_llm() {
         let (engine, store, cfg) = deferred_engine("cachehit");
@@ -2020,6 +2346,7 @@ mod tests {
             }],
             glossary: vec![],
             previous: vec![],
+            memory: Vec::new(),
         };
         let key = llm::cache_key(&cfg.ollama_model, &input);
         store
@@ -2134,6 +2461,7 @@ mod tests {
             }],
             glossary: vec![],
             previous: vec![],
+            memory: Vec::new(),
         };
         let key = llm::cache_key(&cfg.ollama_model, &input);
         store
@@ -2166,6 +2494,7 @@ mod tests {
             }],
             glossary: vec![],
             previous: vec![],
+            memory: Vec::new(),
         };
         let key = llm::cache_key(&cfg.ollama_model, &input);
         store
@@ -2430,6 +2759,7 @@ mod tests {
                 }],
                 glossary: vec![],
                 previous: vec![],
+                memory: Vec::new(),
             };
             let key = llm::cache_key(&cfg.ollama_model, &input);
             store
@@ -2986,6 +3316,7 @@ mod tests {
             }],
             glossary: vec![],
             previous: vec![],
+            memory: Vec::new(),
         };
         let key = llm::cache_key(&cfg.ollama_model, &input);
         store
@@ -3173,6 +3504,7 @@ mod tests {
             }],
             glossary: vec![],
             previous: vec![],
+            memory: Vec::new(),
         };
         let key = llm::cache_key(&cfg.ollama_model, &input);
         store

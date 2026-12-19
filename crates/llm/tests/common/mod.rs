@@ -33,10 +33,22 @@ impl MockServer {
 /// `ps_body` at `/api/ps`, and `chat_bodies` are served in order at
 /// `/api/chat` (the last one is repeated once the queue is exhausted).
 pub fn spawn_mock(version_body: String, ps_body: String, chat_bodies: Vec<String>) -> MockServer {
+    spawn_mock_with_embed(version_body, ps_body, chat_bodies, Vec::new())
+}
+
+/// Like [`spawn_mock`], and `embed_bodies` are served in order at `/api/embed`
+/// (`@500@` prefix = HTTP 500, as for chat).
+pub fn spawn_mock_with_embed(
+    version_body: String,
+    ps_body: String,
+    chat_bodies: Vec<String>,
+    embed_bodies: Vec<String>,
+) -> MockServer {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock listener");
     let addr = listener.local_addr().expect("mock listener addr");
     let requests: Arc<Mutex<Vec<RawRequest>>> = Arc::new(Mutex::new(Vec::new()));
     let chat_queue: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(chat_bodies));
+    let embed_queue: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(embed_bodies));
     let req_seen = Arc::clone(&requests);
     thread::spawn(move || {
         for stream in listener.incoming() {
@@ -45,7 +57,7 @@ pub fn spawn_mock(version_body: String, ps_body: String, chat_bodies: Vec<String
                 continue;
             };
             req_seen.lock().unwrap().push(req.clone());
-            let body = respond(&req, &version_body, &ps_body, &chat_queue);
+            let body = respond(&req, &version_body, &ps_body, &chat_queue, &embed_queue);
             // A chat body starting with `@500@` is served as HTTP 500 (rest = body).
             // A chat body of `@DROP@` closes the connection without any response.
             if body == "@DROP@" {
@@ -68,6 +80,7 @@ fn respond(
     version_body: &str,
     ps_body: &str,
     chat_queue: &Arc<Mutex<Vec<String>>>,
+    embed_queue: &Arc<Mutex<Vec<String>>>,
 ) -> String {
     match req.path.as_str() {
         "/api/version" => version_body.to_string(),
@@ -84,6 +97,14 @@ fn respond(
                     .last()
                     .cloned()
                     .unwrap_or_else(|| "{\"error\":\"mock\"}".to_string()),
+            }
+        }
+        "/api/embed" => {
+            let mut q = embed_queue.lock().unwrap();
+            if q.is_empty() {
+                "{\"error\":\"mock\"}".to_string()
+            } else {
+                q.remove(0)
             }
         }
         _ => "{}".to_string(),

@@ -150,6 +150,7 @@ fn page_input(by_idx: &BTreeMap<i64, &Value>, entry: &Value) -> PageInput {
         regions,
         glossary: Vec::<GlossaryItem>::new(),
         previous,
+        memory: Vec::new(),
     }
 }
 

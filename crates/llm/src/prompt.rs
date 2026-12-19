@@ -3,6 +3,9 @@ use aho_corasick::AhoCorasickBuilder;
 use crate::client::RESCUE_TEMPERATURES;
 use crate::{ChatMessage, GlossaryItem, PageInput, RegionInput, PROMPT_VERSION};
 
+/// Most reference pairs listed in one prompt.
+pub const MEMORY_MAX_ITEMS: usize = 8;
+
 /// Fixed system prompt (byte-identical across calls).
 ///
 /// Rules: professional Japanese manga translator, natural Korean (preserve tone/honorifics),
@@ -43,6 +46,24 @@ pub fn build_messages(input: &PageInput) -> Vec<ChatMessage> {
             user.push_str(&item.src);
             user.push_str(" = ");
             user.push_str(&item.dst);
+            user.push('\n');
+        }
+        user.push('\n');
+    }
+
+    let memory: Vec<&crate::MemoryItem> = input
+        .memory
+        .iter()
+        .filter(|m| !m.src.trim().is_empty() && !m.dst.trim().is_empty())
+        .take(MEMORY_MAX_ITEMS)
+        .collect();
+    if !memory.is_empty() {
+        user.push_str("[참고 번역]\n");
+        for item in memory {
+            user.push_str("- ");
+            user.push_str(item.src.trim());
+            user.push_str(" => ");
+            user.push_str(item.dst.trim());
             user.push('\n');
         }
         user.push('\n');
@@ -367,7 +388,79 @@ mod tests {
                 dst: "산히메".into(),
             }],
             previous: vec!["이전 대사".into()],
+            memory: Vec::new(),
         }
+    }
+
+    #[test]
+    fn memory_section_lists_reference_pairs_between_glossary_and_previous() {
+        let mut input = sample_input();
+        // The glossary only prints when one of its terms occurs in the page text.
+        input.regions[0].jp = "山姫が逃げろ！".into();
+        input.memory = vec![
+            crate::MemoryItem {
+                src: "逃げろ！".into(),
+                dst: "도망쳐!".into(),
+            },
+            crate::MemoryItem {
+                src: "ドキドキ".into(),
+                dst: "두근두근".into(),
+            },
+        ];
+        let user = build_messages(&input)[1].content.clone();
+        let mem = user.find("[참고 번역]").expect("memory section");
+        assert!(user.contains("- 逃げろ！ => 도망쳐!\n"), "{user}");
+        assert!(user.contains("- ドキドキ => 두근두근\n"), "{user}");
+        assert!(
+            user.find("[용어집]").unwrap() < mem,
+            "glossary comes first: {user}"
+        );
+        assert!(
+            mem < user.find("[이전 페이지 맥락]").unwrap(),
+            "memory before previous: {user}"
+        );
+        assert!(mem < user.find("[현재 페이지]").unwrap(), "{user}");
+    }
+
+    #[test]
+    fn no_memory_section_when_memory_is_empty_and_prompt_is_unchanged() {
+        let input = sample_input();
+        assert!(input.memory.is_empty());
+        let user = build_messages(&input)[1].content.clone();
+        assert!(!user.contains("[참고 번역]"), "{user}");
+    }
+
+    #[test]
+    fn memory_section_is_capped_and_skips_blank_pairs() {
+        let mut input = sample_input();
+        input.memory = (0..20)
+            .map(|i| crate::MemoryItem {
+                src: format!("原文{i}"),
+                dst: format!("번역{i}"),
+            })
+            .collect();
+        input.memory.push(crate::MemoryItem {
+            src: " ".into(),
+            dst: "x".into(),
+        });
+        let user = build_messages(&input)[1].content.clone();
+        let lines = user.lines().filter(|l| l.starts_with("- 原文")).count();
+        assert_eq!(lines, MEMORY_MAX_ITEMS);
+        assert!(
+            user.contains("原文0 =>") && !user.contains("原文19 =>"),
+            "keeps the first items: {user}"
+        );
+    }
+
+    #[test]
+    fn system_prompt_is_unchanged_by_memory() {
+        let plain = build_messages(&sample_input())[0].content.clone();
+        let mut with = sample_input();
+        with.memory = vec![crate::MemoryItem {
+            src: "a".into(),
+            dst: "b".into(),
+        }];
+        assert_eq!(plain, build_messages(&with)[0].content);
     }
 
     #[test]

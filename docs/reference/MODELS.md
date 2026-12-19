@@ -53,6 +53,7 @@
 ## 5. Ollama (텍스트 LLM)
 
 - 엔드포인트 `http://localhost:11434`, 모델 `huihui_ai/Qwen3.8-abliterated:27b-q3_K` (14GB, `qwen35` 아키텍처, Q3_K_M, env `OLLAMA_MODEL` 로 변경 가능). 2026-12-19 모델 게이트 36p 36/0 통과(약 8.5분). 선정 근거와 탈락 후보는 [`docs/reviews/model-selection-2026-12-19.md`](../reviews/model-selection-2026-12-19.md).
+- 번역 메모리 임베딩: `bge-m3`(약 1.2GB, env `TRANSLATE_JAP_EMBED_MODEL`) 로 `POST /api/embed` — 같은 책의 유사한 이전 줄을 찾는 데만 쓰며, 번역 모델과 함께 상주해도 Qwen3.8 게이트 시간이 약 8.5분에서 9.4분(+10%)이었다. 끄려면 `TRANSLATE_JAP_TM=0`.
 - `/api/chat` 요청 공통:
   ```json
   {

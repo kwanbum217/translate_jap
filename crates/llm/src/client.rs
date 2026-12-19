@@ -206,6 +206,40 @@ impl OllamaClient {
         Ok(())
     }
 
+    /// Embed `inputs` with `model` (`POST /api/embed`), one vector per input in
+    /// order. No request is made for an empty input. A response with a different
+    /// number of vectors is rejected.
+    pub async fn embed(&self, model: &str, inputs: &[String]) -> Result<Vec<Vec<f32>>, LlmError> {
+        if inputs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let url = format!("{}/api/embed", self.cfg.base_url);
+        let body = serde_json::json!({ "model": model, "input": inputs });
+        let resp = self.http.post(&url).json(&body).send().await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if !status.is_success() {
+            return Err(LlmError::HttpStatus {
+                status: status.as_u16(),
+                body: truncate_body(&text, 500),
+            });
+        }
+        #[derive(Deserialize)]
+        struct EmbedResponse {
+            embeddings: Vec<Vec<f32>>,
+        }
+        let parsed: EmbedResponse = serde_json::from_str(&text)?;
+        if parsed.embeddings.len() != inputs.len() {
+            warn!(
+                got = parsed.embeddings.len(),
+                want = inputs.len(),
+                "ollama embed returned the wrong number of vectors"
+            );
+            return Err(LlmError::EmptyContent);
+        }
+        Ok(parsed.embeddings)
+    }
+
     /// Common chat call.
     ///
     /// Always sends `stream:false`, `think:false`, `keep_alive:-1`, and fixed `options.num_ctx`.

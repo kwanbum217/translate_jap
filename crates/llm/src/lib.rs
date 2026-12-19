@@ -4,10 +4,15 @@
 //! text regions with a local Ollama model.
 
 mod client;
+mod memory;
 mod prompt;
 mod validate;
 
 pub use client::{translate_page, LlmConfig, OllamaClient};
+pub use memory::{
+    cosine, select_memory, MemoryCandidate, MemoryQuery, FUZZY_PER_QUERY, MIN_FUZZY_CHARS,
+    SIMILARITY_THRESHOLD,
+};
 pub use prompt::{
     build_messages, cache_key, match_glossary, system_prompt, translation_json_schema,
 };
@@ -98,6 +103,14 @@ pub struct GlossaryItem {
     pub dst: String,
 }
 
+/// A previously translated pair offered to the model as a reference so repeated
+/// or similar lines keep one wording across the book (translation memory).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryItem {
+    pub src: String,
+    pub dst: String,
+}
+
 /// Input region for translation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegionInput {
@@ -114,6 +127,9 @@ pub struct PageInput {
     pub regions: Vec<RegionInput>,
     pub glossary: Vec<GlossaryItem>,
     pub previous: Vec<String>,
+    /// Reference translations of similar earlier lines; prompt-only, not part of
+    /// the cache key.
+    pub memory: Vec<MemoryItem>,
 }
 
 /// A single translated region.
@@ -185,6 +201,7 @@ mod contract_tests {
                 },
             ],
             previous: vec!["괜찮아.".into()],
+            memory: Vec::new(),
         }
     }
 
@@ -234,6 +251,7 @@ mod contract_tests {
             }],
             glossary: vec![],
             previous: vec![],
+            memory: Vec::new(),
         };
         let msgs = build_messages(&input);
         let u = &msgs[1].content;
@@ -289,6 +307,17 @@ mod contract_tests {
             dst: "y".into(),
         }];
         assert!(match_glossary(&g, &[]).is_empty());
+    }
+
+    #[test]
+    fn cache_key_ignores_memory() {
+        let base = sample_input();
+        let mut with_mem = base.clone();
+        with_mem.memory = vec![MemoryItem {
+            src: "逃げろ！".into(),
+            dst: "도망쳐!".into(),
+        }];
+        assert_eq!(cache_key("model-a", &base), cache_key("model-a", &with_mem));
     }
 
     #[test]
@@ -513,6 +542,7 @@ mod contract_tests {
             }],
             glossary: vec![],
             previous: vec![],
+            memory: Vec::new(),
         };
         let long = "가".repeat(81);
         let content = format!("{{\"translations\":[{{\"id\":0,\"ko\":\"{}\"}}]}}", long);
@@ -529,6 +559,7 @@ mod contract_tests {
             }],
             glossary: vec![],
             previous: vec![],
+            memory: Vec::new(),
         };
         let ok = "가".repeat(100);
         let content2 = format!("{{\"translations\":[{{\"id\":0,\"ko\":\"{}\"}}]}}", ok);
@@ -592,6 +623,7 @@ mod contract_tests {
             ],
             glossary: vec![],
             previous: vec![],
+            memory: Vec::new(),
         };
 
         let start = std::time::Instant::now();

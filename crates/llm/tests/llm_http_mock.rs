@@ -1,6 +1,6 @@
 mod common;
 
-use common::spawn_mock;
+use common::{spawn_mock, spawn_mock_with_embed};
 use translate_jap_llm::{
     system_prompt, translate_page, ChatMessage, ChatOptions, LlmError, OllamaClient, PageInput,
     RegionInput, ValidationIssue,
@@ -15,6 +15,7 @@ fn sample_input() -> PageInput {
         }],
         glossary: Vec::new(),
         previous: Vec::new(),
+        memory: Vec::new(),
     }
 }
 
@@ -161,6 +162,7 @@ async fn translate_page_retries_number_and_glossary_issues_with_required_hints()
             dst: "미사키".into(),
         }],
         previous: Vec::new(),
+        memory: Vec::new(),
     };
     let translated = translate_page(&client, &input)
         .await
@@ -490,6 +492,7 @@ fn three_region_input() -> PageInput {
         ],
         glossary: Vec::new(),
         previous: Vec::new(),
+        memory: Vec::new(),
     }
 }
 
@@ -981,6 +984,7 @@ async fn translate_page_rescue_partial_id_success_still_errors_without_partial_r
         ],
         glossary: Vec::new(),
         previous: Vec::new(),
+        memory: Vec::new(),
     };
     let err = translate_page(&client, &input)
         .await
@@ -1040,6 +1044,7 @@ async fn translate_page_rescue_calls_are_capped_per_page() {
             .collect(),
         glossary: Vec::new(),
         previous: Vec::new(),
+        memory: Vec::new(),
     };
     let err = translate_page(&client, &input)
         .await
@@ -1330,4 +1335,61 @@ async fn translate_page_does_not_retry_connection_refused_forever() {
         .await
         .expect_err("refused connection must surface after bounded retries");
     assert!(matches!(err, LlmError::Http(_)), "{err:?}");
+}
+
+fn embed_mock(embed_bodies: Vec<String>) -> common::MockServer {
+    let (v, p) = version_ps();
+    spawn_mock_with_embed(v, p, vec![], embed_bodies)
+}
+
+#[tokio::test]
+async fn embed_returns_vectors_in_input_order_and_sends_model_and_inputs() {
+    let mock = embed_mock(vec![r#"{"embeddings":[[1.0,0.0],[0.0,1.0]]}"#.to_string()]);
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let inputs = vec!["あ".to_string(), "い".to_string()];
+    let out = client.embed("bge-m3", &inputs).await.expect("embed");
+    assert_eq!(out, vec![vec![1.0, 0.0], vec![0.0, 1.0]]);
+    let reqs = mock.requests();
+    let req = reqs
+        .iter()
+        .find(|r| r.path == "/api/embed")
+        .expect("embed request");
+    let body: serde_json::Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(body["model"], "bge-m3");
+    assert_eq!(body["input"], serde_json::json!(["あ", "い"]));
+}
+
+#[tokio::test]
+async fn embed_with_no_inputs_makes_no_request() {
+    let mock = embed_mock(vec![]);
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let out = client.embed("bge-m3", &[]).await.expect("embed");
+    assert!(out.is_empty());
+    assert!(mock.requests().iter().all(|r| r.path != "/api/embed"));
+}
+
+#[tokio::test]
+async fn embed_rejects_a_response_with_the_wrong_vector_count() {
+    let mock = embed_mock(vec![r#"{"embeddings":[[1.0]]}"#.to_string()]);
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let inputs = vec!["あ".to_string(), "い".to_string()];
+    let err = client
+        .embed("bge-m3", &inputs)
+        .await
+        .expect_err("count mismatch");
+    assert!(matches!(err, LlmError::EmptyContent), "{err:?}");
+}
+
+#[tokio::test]
+async fn embed_surfaces_http_errors() {
+    let mock = embed_mock(vec![r#"@500@{"error":"model not found"}"#.to_string()]);
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let err = client
+        .embed("bge-m3", &["あ".to_string()])
+        .await
+        .expect_err("500");
+    assert!(
+        matches!(err, LlmError::HttpStatus { status: 500, .. }),
+        "{err:?}"
+    );
 }
