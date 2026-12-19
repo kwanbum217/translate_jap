@@ -130,6 +130,17 @@ struct EngineInner {
 ///
 /// Cheap to clone; all clones share one LLM semaphore (permit = 1) so at
 /// most one Ollama request is ever in flight, across pages and jobs.
+/// Unit tests of this crate point the LLM at a closed port, so the client's
+/// connection retries must not sleep there (the retry loop itself is covered in
+/// `translate-jap-llm`). Production keeps the client's default delay.
+fn no_retry_sleep_in_tests(client: llm::OllamaClient) -> llm::OllamaClient {
+    if cfg!(test) {
+        client.with_retry_delay(std::time::Duration::ZERO)
+    } else {
+        client
+    }
+}
+
 #[derive(Clone)]
 pub struct PageEngine {
     inner: Arc<EngineInner>,
@@ -631,6 +642,7 @@ impl PageEngine {
             num_predict: 1024,
             timeout_secs: 180,
         });
+        let ollama = no_retry_sleep_in_tests(ollama);
         Ok(Self {
             inner: Arc::new(EngineInner {
                 config,
@@ -691,6 +703,7 @@ impl PageEngine {
             num_predict: 1024,
             timeout_secs: 180,
         });
+        let ollama = no_retry_sleep_in_tests(ollama);
         Ok(Self {
             inner: Arc::new(EngineInner {
                 config,
@@ -2897,12 +2910,18 @@ mod tests {
 
         // Translation is uncached and the LLM port is closed, so the page
         // fails after regions/OCR were written.
+        let started = std::time::Instant::now();
         let err = engine
             .process_page(&page.id, &PageOptions::default(), &CancellationToken::new())
             .await;
         assert!(
             err.is_err(),
             "expected the unreachable LLM to fail: {err:?}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "connection retries must not sleep in tests: {:?}",
+            started.elapsed()
         );
 
         let regions = store.list_regions(&page.id).unwrap();
@@ -3057,12 +3076,18 @@ mod tests {
 
         // Translation is uncached and the LLM port is closed, so the page
         // fails after regions/OCR were written.
+        let started = std::time::Instant::now();
         let err = engine
             .process_page(&page.id, &PageOptions::default(), &CancellationToken::new())
             .await;
         assert!(
             err.is_err(),
             "expected the unreachable LLM to fail: {err:?}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "connection retries must not sleep in tests: {:?}",
+            started.elapsed()
         );
 
         let regions = store.list_regions(&page.id).unwrap();
