@@ -562,7 +562,7 @@ mod contract_tests {
         let cfg = LlmConfig::default();
         assert_eq!(cfg.num_ctx, 8192);
         assert_eq!(cfg.base_url, "http://localhost:11434");
-        assert!(cfg.model.contains("qwen4-35b-a3b-rebel-think-uncensored"));
+        assert_eq!(cfg.model, "huihui_ai/Qwen3.8-abliterated:27b-q3_K");
     }
 
     /// Live smoke test against a running local Ollama.
@@ -575,7 +575,7 @@ mod contract_tests {
             .filter(|v| !v.trim().is_empty() && v.trim() != "0.0.0.0")
             .unwrap_or_else(|| "http://localhost:11434".to_string());
         let model = std::env::var("OLLAMA_MODEL").unwrap_or_else(|_| {
-            "richardyoung/qwen4-35b-a3b-rebel-think-uncensored:IQ3_XXS".to_string()
+            "huihui_ai/Qwen3.8-abliterated:27b-q3_K".to_string()
         });
         let client = OllamaClient::new(base, model);
         let health = client.health().await;

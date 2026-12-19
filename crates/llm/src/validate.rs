@@ -35,6 +35,12 @@ pub enum ValidationIssue {
         id: i64,
         text: String,
     },
+    /// Decoder garbage in the Korean text: a raw byte-fallback token (`<0xED>`) or an
+    /// isolated Hangul jamo that is not laughter/crying (`ㅆ` standing in for `っ`).
+    GarbledText {
+        id: i64,
+        text: String,
+    },
     GlossaryMismatch {
         id: i64,
         term: String,
@@ -66,6 +72,9 @@ impl std::fmt::Display for ValidationIssue {
             }
             ValidationIssue::NumberMismatch { id, text } => {
                 write!(f, "number mismatch in id {id}: {text}")
+            }
+            ValidationIssue::GarbledText { id, text } => {
+                write!(f, "garbled text in id {id}: {text}")
             }
             ValidationIssue::GlossaryMismatch { id, term } => {
                 write!(f, "glossary term missing in id {id}: {term}")
@@ -232,6 +241,13 @@ pub(crate) fn validate_partial(
         }
         if has_chinese_mix(&ko) {
             issues.push(ValidationIssue::ChineseMix {
+                id: *id,
+                text: ko.clone(),
+            });
+            bad = true;
+        }
+        if has_garbled_text(&ko) {
+            issues.push(ValidationIssue::GarbledText {
                 id: *id,
                 text: ko.clone(),
             });
@@ -588,6 +604,27 @@ fn has_chinese_mix(s: &str) -> bool {
     s.chars().any(is_cjk_unified)
 }
 
+/// Hangul jamo that are real Korean text when standing alone: laughter (`ㅋ`, `ㅎ`),
+/// crying (`ㅠ`, `ㅜ`) and the stretch vowel `ㅡ`.
+const ALLOWED_JAMO: [char; 5] = ['ㅋ', 'ㅎ', 'ㅠ', 'ㅜ', 'ㅡ'];
+
+/// True for a raw byte-fallback token (`<0xED>`: `<0x`, two hex digits, `>`).
+fn contains_byte_token(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.windows(6).any(|w| {
+        w[0] == b'<' && w[1] == b'0' && (w[2] == b'x' || w[2] == b'X')
+            && w[3].is_ascii_hexdigit() && w[4].is_ascii_hexdigit() && w[5] == b'>'
+    })
+}
+
+/// Contract: byte-fallback tokens and compatibility jamo (U+3131..=U+318E) other than
+/// [`ALLOWED_JAMO`] are decoder garbage and rejected as `GarbledText`.
+fn has_garbled_text(s: &str) -> bool {
+    contains_byte_token(s)
+        || s.chars()
+            .any(|c| ('\u{3131}'..='\u{318E}').contains(&c) && !ALLOWED_JAMO.contains(&c))
+}
+
 /// Shortest ASCII letter run that counts as a Latin word left in a translation.
 /// Shorter tokens (`OK`, `TV`, `A1`) are deliberate abbreviations and stay allowed.
 const LATIN_WORD_MIN_LEN: usize = 4;
@@ -702,6 +739,38 @@ mod tests {
             assert!(validate_response(&json, &[0]).is_ok(), "source={source:?}");
             assert_eq!(normalize_ko_text(&normalized), normalized);
         }
+    }
+
+    fn garbled_issue(source: &str) -> bool {
+        let json = format!(r#"{{"translations":[{{"id":0,"ko":{}}}]}}"#, serde_json::to_string(source).unwrap());
+        matches!(validate_response(&json, &[0]), Err(issues) if issues.iter().any(|i| matches!(i, ValidationIssue::GarbledText { id: 0, .. })))
+    }
+
+    #[test]
+    fn rejects_byte_fallback_tokens_as_garbled_text() {
+        for source in ["암<0xED><0x87><0x98>지가 효과가 좋았나♪", "<0xE3>", "발정기 암<0xed><0x87><0x98>지잖아♪"] {
+            assert!(garbled_issue(source), "source={source:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_isolated_hangul_jamo_other_than_laughter_and_crying() {
+        for source in ["이...거...ㅆ...", "야...ㅆ...다...ㅆ...", "어ㅏ", "ㄱ"] {
+            assert!(garbled_issue(source), "source={source:?}");
+        }
+    }
+
+    #[test]
+    fn allows_laughter_crying_jamo_and_plain_hangul() {
+        for source in ["ㅋㅋㅋ 웃기네", "하하ㅎㅎ", "흑흑ㅠㅠ", "엉엉ㅜㅜ", "으ㅡ", "나쁜...놈...♡", "<b>는 태그가 아님", "0x1F는 숫자"] {
+            assert!(!garbled_issue(source), "source={source:?}");
+        }
+    }
+
+    #[test]
+    fn garbled_text_is_a_per_id_issue_with_display() {
+        let issue = ValidationIssue::GarbledText { id: 3, text: "ㅆ".into() };
+        assert_eq!(issue.to_string(), "garbled text in id 3: ㅆ");
     }
 
     #[test]

@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// Default Ollama model used when none is provided.
-pub const DEFAULT_MODEL: &str = "richardyoung/qwen4-35b-a3b-rebel-think-uncensored:IQ3_XXS";
+pub const DEFAULT_MODEL: &str = "huihui_ai/Qwen3.8-abliterated:27b-q3_K";
 pub const DEFAULT_BASE_URL: &str = "http://localhost:11434";
 pub const DEFAULT_NUM_CTX: u32 = 8192;
 pub const DEFAULT_TEMPERATURE: f32 = 0.2;
@@ -33,6 +33,15 @@ pub const RESCUE_TEMPERATURES: [f32; 3] = [0.5, 0.7, 0.9];
 /// Hard cap on rescue chat calls for one page (up to three per remaining id, but
 /// bounded so a page with many bad ids cannot explode the cost).
 pub const MAX_RESCUE_CALLS_PER_PAGE: usize = 12;
+/// Extra chat calls after Ollama aborts a prediction for repeating a token
+/// (`HTTP 500 ... token repeat limit reached`). Not page attempts.
+pub const REPEAT_LIMIT_RETRIES: u32 = 2;
+/// Temperature added per repeat-limit retry (0.2 -> 0.5 -> 0.8), capped at 1.0.
+pub const REPEAT_LIMIT_TEMP_STEP: f32 = 0.3;
+/// Extra chat calls after a dropped or refused connection (Ollama runner restart).
+pub const CONNECTION_RETRIES: u32 = 2;
+/// Default pause before each connection retry.
+pub const DEFAULT_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(5);
 pub const DEFAULT_TIMEOUT_SECS: u64 = 180;
 
 /// Runtime configuration for the Ollama client.
@@ -64,6 +73,8 @@ impl Default for LlmConfig {
 pub struct OllamaClient {
     cfg: LlmConfig,
     http: reqwest::Client,
+    /// Pause before retrying a chat call after a dropped/refused connection.
+    retry_delay: Duration,
 }
 
 impl OllamaClient {
@@ -83,7 +94,19 @@ impl OllamaClient {
             .timeout(Duration::from_secs(cfg.timeout_secs))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
-        Self { cfg, http }
+        Self {
+            cfg,
+            http,
+            retry_delay: DEFAULT_CONNECTION_RETRY_DELAY,
+        }
+    }
+
+    /// Pause before each connection-error retry (default 5 s: Ollama needs time to
+    /// restart a crashed runner). Tests use `Duration::ZERO`.
+    #[must_use]
+    pub fn with_retry_delay(mut self, delay: Duration) -> Self {
+        self.retry_delay = delay;
+        self
     }
 
     pub fn config(&self) -> &LlmConfig {
@@ -392,7 +415,7 @@ pub async fn translate_page(
             Some(p) => p.messages.clone(),
             None => full_messages.clone(),
         };
-        let result = client.chat(&messages, format.clone(), &opts).await?;
+        let result = chat_retrying_transient(client, &messages, format.clone(), &opts).await?;
         let raw = result.content.clone();
         for (id, ko) in translations_by_id(&raw) {
             push_unique(rejected.entry(id).or_default(), ko);
@@ -691,6 +714,7 @@ fn issue_id(issue: &ValidationIssue) -> Option<i64> {
         | ValidationIssue::ChineseMix { id, .. }
         | ValidationIssue::LatinRemains { id, .. }
         | ValidationIssue::NumberMismatch { id, .. }
+        | ValidationIssue::GarbledText { id, .. }
         | ValidationIssue::GlossaryMismatch { id, .. }
         | ValidationIssue::TooLong { id, .. }
         | ValidationIssue::RefusalOrExplanation { id, .. } => Some(*id),
@@ -702,6 +726,55 @@ fn issue_id(issue: &ValidationIssue) -> Option<i64> {
 struct PartialRetry {
     ids: Vec<i64>,
     messages: Vec<ChatMessage>,
+}
+
+/// True for Ollama's HTTP 500 abort when the model loops on one token.
+fn is_repeat_limit_error(err: &LlmError) -> bool {
+    matches!(err, LlmError::HttpStatus { status: 500, body } if body.contains("token repeat limit"))
+}
+
+/// True for a transport failure worth retrying: the connection was refused,
+/// reset or closed before a response (Ollama restarting its runner). Timeouts and
+/// body-decode errors are not retried.
+fn is_transient_connection_error(err: &LlmError) -> bool {
+    matches!(err, LlmError::Http(e) if !e.is_timeout() && (e.is_connect() || e.is_request()))
+}
+
+/// `client.chat` with two bounded, independent retry budgets:
+/// - Ollama aborting for a token repeat loop: retried at a higher temperature;
+/// - a dropped/refused connection: retried after `retry_delay`, same temperature.
+///
+/// Any other error is returned at once.
+async fn chat_retrying_transient(
+    client: &OllamaClient,
+    messages: &[ChatMessage],
+    format: Option<serde_json::Value>,
+    opts: &ChatOptions,
+) -> Result<ChatResult, LlmError> {
+    let mut repeat_retries: u32 = 0;
+    let mut connection_retries: u32 = 0;
+    loop {
+        let temperature =
+            (opts.temperature + REPEAT_LIMIT_TEMP_STEP * repeat_retries as f32).min(1.0);
+        let attempt_opts = ChatOptions {
+            temperature,
+            num_predict: opts.num_predict,
+        };
+        match client.chat(messages, format.clone(), &attempt_opts).await {
+            Err(err) if is_repeat_limit_error(&err) && repeat_retries < REPEAT_LIMIT_RETRIES => {
+                repeat_retries += 1;
+                warn!(repeat_retries, "ollama aborted for token repeat limit, retrying hotter");
+            }
+            Err(err)
+                if is_transient_connection_error(&err) && connection_retries < CONNECTION_RETRIES =>
+            {
+                connection_retries += 1;
+                warn!(connection_retries, error = %err, "ollama connection error, retrying");
+                tokio::time::sleep(client.retry_delay).await;
+            }
+            other => return other,
+        }
+    }
 }
 
 /// Output-token budget for a page request: the configured value is a floor-aware
@@ -781,6 +854,9 @@ fn issue_fix_hint(issue: &ValidationIssue) -> String {
         ValidationIssue::NumberMismatch { id, text } => format!(
             "id {id}: \"{text}\" 에 원문의 숫자가 보존되지 않았다. 숫자 값과 개수를 원문과 동일하게 유지하라."
         ),
+        ValidationIssue::GarbledText { id, text } => format!(
+            "id {id}: \"{text}\" 에 깨진 문자(<0x..> 토큰 또는 단독 자음/모음)가 있다. 완성된 한글 단어로 다시 쓰고, 작은 っ 같은 소리는 점이나 생략으로 처리하라."
+        ),
         ValidationIssue::GlossaryMismatch { id, term } => {
             format!("id {id}: 용어집 필수 표기 \"{term}\" 를 번역에 포함하라.")
         }
@@ -813,6 +889,14 @@ mod tests {
         // Wildcard bind address with explicit port.
         let c = OllamaClient::new("0.0.0.0:11434", "m");
         assert_eq!(c.config().base_url, "http://127.0.0.1:11434");
+    }
+
+    #[test]
+    fn garbled_text_hint_names_the_problem_and_fix() {
+        let hint = issue_fix_hint(&ValidationIssue::GarbledText { id: 4, text: "이...거...ㅆ...".into() });
+        assert!(hint.contains("id 4"), "{hint}");
+        assert!(hint.contains("깨진"), "{hint}");
+        assert_eq!(issue_id(&ValidationIssue::GarbledText { id: 4, text: "x".into() }), Some(4));
     }
 
     #[test]

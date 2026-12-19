@@ -48,7 +48,16 @@ pub fn spawn_mock(version_body: String, ps_body: String, chat_bodies: Vec<String
             };
             req_seen.lock().unwrap().push(req.clone());
             let body = respond(&req, &version_body, &ps_body, &chat_queue);
-            if write_response(&stream, &body).is_err() {
+            // A chat body starting with `@500@` is served as HTTP 500 (rest = body).
+            // A chat body of `@DROP@` closes the connection without any response.
+            if body == "@DROP@" {
+                continue;
+            }
+            let (status, body) = match body.strip_prefix("@500@") {
+                Some(rest) => ("500 Internal Server Error", rest.to_string()),
+                None => ("200 OK", body),
+            };
+            if write_response(&stream, status, &body).is_err() {
                 break;
             }
         }
@@ -117,9 +126,9 @@ fn read_request(stream: &TcpStream) -> Option<RawRequest> {
     })
 }
 
-fn write_response(mut stream: &TcpStream, body: &str) -> std::io::Result<()> {
+fn write_response(mut stream: &TcpStream, status: &str, body: &str) -> std::io::Result<()> {
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes())?;

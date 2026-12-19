@@ -6,8 +6,7 @@ use std::path::PathBuf;
 use crate::error::Result;
 
 /// Default Ollama model from the plan.
-pub const DEFAULT_OLLAMA_MODEL: &str =
-    "richardyoung/qwen4-35b-a3b-rebel-think-uncensored:IQ3_XXS";
+pub const DEFAULT_OLLAMA_MODEL: &str = "huihui_ai/Qwen3.8-abliterated:27b-q3_K";
 pub const DEFAULT_OLLAMA_HOST: &str = "http://localhost:11434";
 pub const DEFAULT_NUM_CTX: u32 = 8192;
 pub const DEFAULT_HOST: &str = "127.0.0.1";
@@ -220,6 +219,12 @@ impl AppConfig {
 mod tests {
     use super::*;
     use crate::types::{BBox, JobEvent, PageStatus};
+
+    #[test]
+    fn default_ollama_model_is_qwen38_abliterated() {
+        assert_eq!(DEFAULT_OLLAMA_MODEL, "huihui_ai/Qwen3.8-abliterated:27b-q3_K");
+        assert_eq!(AppConfig::default().ollama_model, DEFAULT_OLLAMA_MODEL);
+    }
 
     #[test]
     fn normalize_url_adds_scheme() {

@@ -165,6 +165,7 @@ fn issue_kind(issue: &translate_jap_llm::ValidationIssue) -> String {
         V::ChineseMix { id, .. } => format!("ChineseMix({id})"),
         V::LatinRemains { id, .. } => format!("LatinRemains({id})"),
         V::NumberMismatch { id, .. } => format!("NumberMismatch({id})"),
+        V::GarbledText { id, .. } => format!("GarbledText({id})"),
         V::GlossaryMismatch { id, .. } => format!("GlossaryMismatch({id})"),
         V::TooLong { id, .. } => format!("TooLong({id})"),
         V::RefusalOrExplanation { id, .. } => format!("Refusal({id})"),

@@ -490,6 +490,7 @@ fn issue_ids(issues: &[ValidationIssue]) -> Vec<i64> {
         | ValidationIssue::ChineseMix { id, .. }
         | ValidationIssue::LatinRemains { id, .. }
         | ValidationIssue::NumberMismatch { id, .. }
+        | ValidationIssue::GarbledText { id, .. }
         | ValidationIssue::GlossaryMismatch { id, .. }
         | ValidationIssue::TooLong { id, .. }
         | ValidationIssue::RefusalOrExplanation { id, .. } => Some(*id),
@@ -1159,4 +1160,129 @@ async fn translate_page_rescue_sees_rejected_answers_from_earlier_attempts() {
         rescue.contains("观望첫"),
         "earlier rejected answer missing: {rescue}"
     );
+}
+
+const REPEAT_LIMIT_500: &str =
+    r#"@500@{"error":"prediction aborted, token repeat limit reached"}"#;
+
+#[tokio::test]
+async fn translate_page_retries_token_repeat_limit_with_higher_temperature() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![
+            REPEAT_LIMIT_500.to_string(),
+            REPEAT_LIMIT_500.to_string(),
+            chat_response(r#"{"translations":[{"id":0,"ko":"안녕하세요"}]}"#),
+        ],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let out = translate_page(&client, &sample_input())
+        .await
+        .expect("third call should succeed after repeat-limit aborts");
+    assert_eq!(out.attempts, 1, "transport retries are not page attempts");
+    let reqs = mock.requests();
+    let chats: Vec<&common::RawRequest> = reqs.iter().filter(|r| r.path == "/api/chat").collect();
+    assert_eq!(chats.len(), 3);
+    let temps: Vec<f64> = chats.iter().map(|r| temp_of(r)).collect();
+    assert!((temps[0] - 0.2).abs() < 1e-6, "temps: {temps:?}");
+    assert!((temps[1] - 0.5).abs() < 1e-6, "temps: {temps:?}");
+    assert!((temps[2] - 0.8).abs() < 1e-6, "temps: {temps:?}");
+}
+
+#[tokio::test]
+async fn translate_page_gives_up_after_two_repeat_limit_retries() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![
+            REPEAT_LIMIT_500.to_string(),
+            REPEAT_LIMIT_500.to_string(),
+            REPEAT_LIMIT_500.to_string(),
+        ],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let err = translate_page(&client, &sample_input())
+        .await
+        .expect_err("persistent repeat-limit aborts must surface");
+    assert!(matches!(err, LlmError::HttpStatus { status: 500, .. }), "{err:?}");
+    let chats = mock.requests().into_iter().filter(|r| r.path == "/api/chat").count();
+    assert_eq!(chats, 3, "first call plus exactly two retries");
+}
+
+#[tokio::test]
+async fn translate_page_does_not_retry_other_http_500() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![r#"@500@{"error":"llama-server process has terminated: exit status 1"}"#.to_string()],
+    );
+    let client = OllamaClient::new(format!("http://{}", mock.addr), "test-model");
+    let err = translate_page(&client, &sample_input())
+        .await
+        .expect_err("other 500 must not be retried");
+    assert!(matches!(err, LlmError::HttpStatus { status: 500, .. }), "{err:?}");
+    let chats = mock.requests().into_iter().filter(|r| r.path == "/api/chat").count();
+    assert_eq!(chats, 1);
+}
+
+const DROP: &str = "@DROP@";
+
+fn fast_client(addr: std::net::SocketAddr) -> OllamaClient {
+    OllamaClient::new(format!("http://{addr}"), "test-model")
+        .with_retry_delay(std::time::Duration::ZERO)
+}
+
+#[tokio::test]
+async fn translate_page_retries_dropped_connection_with_same_temperature() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(
+        v,
+        p,
+        vec![
+            DROP.to_string(),
+            DROP.to_string(),
+            chat_response(r#"{"translations":[{"id":0,"ko":"안녕하세요"}]}"#),
+        ],
+    );
+    let client = fast_client(mock.addr);
+    let out = translate_page(&client, &sample_input())
+        .await
+        .expect("third call should succeed after dropped connections");
+    assert_eq!(out.attempts, 1);
+    let reqs = mock.requests();
+    let chats: Vec<&common::RawRequest> = reqs.iter().filter(|r| r.path == "/api/chat").collect();
+    assert_eq!(chats.len(), 3);
+    for r in &chats {
+        assert!((temp_of(r) - 0.2).abs() < 1e-6, "connection retries keep the temperature");
+    }
+}
+
+#[tokio::test]
+async fn translate_page_gives_up_after_two_connection_retries() {
+    let (v, p) = version_ps();
+    let mock = spawn_mock(v, p, vec![DROP.to_string(), DROP.to_string(), DROP.to_string()]);
+    let client = fast_client(mock.addr);
+    let err = translate_page(&client, &sample_input())
+        .await
+        .expect_err("persistent connection drops must surface");
+    assert!(matches!(err, LlmError::Http(_)), "{err:?}");
+    let chats = mock.requests().into_iter().filter(|r| r.path == "/api/chat").count();
+    assert_eq!(chats, 3, "first call plus exactly two retries");
+}
+
+#[tokio::test]
+async fn translate_page_does_not_retry_connection_refused_forever() {
+    // Nothing listens on this port: refused connections are retried twice, then surface.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    drop(listener);
+    let client = fast_client(addr);
+    let err = translate_page(&client, &sample_input())
+        .await
+        .expect_err("refused connection must surface after bounded retries");
+    assert!(matches!(err, LlmError::Http(_)), "{err:?}");
 }
