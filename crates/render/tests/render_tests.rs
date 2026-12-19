@@ -258,10 +258,13 @@ fn explicit_font_size_shrinks_when_too_large() {
         .filter(|(i, p)| {
             let x = (*i as u32) % out.width();
             let y = (*i as u32) / out.width();
-            let inside = (x as f32) >= bbox.x1
-                && (x as f32) < bbox.x2
-                && (y as f32) >= bbox.y1
-                && (y as f32) < bbox.y2;
+            // Glyph antialiasing may bleed a pixel or two past the box on some
+            // platforms (observed on Linux), so allow a small margin.
+            const BLEED: f32 = 2.0;
+            let inside = (x as f32) >= bbox.x1 - BLEED
+                && (x as f32) < bbox.x2 + BLEED
+                && (y as f32) >= bbox.y1 - BLEED
+                && (y as f32) < bbox.y2 + BLEED;
             !inside && p.0 != [255, 255, 255]
         })
         .count();
