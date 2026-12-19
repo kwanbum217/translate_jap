@@ -574,3 +574,93 @@ mod tests {
         assert!(resolve_bold(Some(true), "안녕"));
     }
 }
+
+#[cfg(test)]
+mod prop_layout {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn prop_config() -> ProptestConfig {
+        ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::with_cases(64)
+        }
+    }
+
+    fn any_bbox() -> impl Strategy<Value = BBox> {
+        (0f32..30.0, 0f32..30.0, 0f32..30.0, 0f32..30.0).prop_map(|(x1, y1, x2, y2)| BBox::new(x1, y1, x2, y2))
+    }
+
+    fn within_page_bbox() -> impl Strategy<Value = BBox> {
+        (0f32..20.0, 0f32..20.0, 0f32..20.0, 0f32..20.0).prop_map(|(x1, y1, x2, y2)| BBox::new(x1, y1, x2, y2))
+    }
+
+    fn degenerate_bbox() -> impl Strategy<Value = BBox> {
+        (0f32..20.0, 0f32..20.0).prop_map(|(x, y)| BBox::new(x, y, x, y))
+    }
+
+    proptest! {
+        #![proptest_config(prop_config())]
+
+        #[test]
+        fn clamp_to_page_never_exceeds_page_bounds(bbox in any_bbox(), page in (10.0f32..40.0, 10.0f32..40.0)) {
+            let (page_w, page_h) = page;
+            if let Some(b) = clamp_to_page(&bbox, page_w, page_h) {
+                prop_assert!(b.x1 >= 0.0);
+                prop_assert!(b.y1 >= 0.0);
+                prop_assert!(b.x2 <= page_w);
+                prop_assert!(b.y2 <= page_h);
+                prop_assert!(b.x1 <= b.x2);
+                prop_assert!(b.y1 <= b.y2);
+            }
+        }
+
+        #[test]
+        fn clamp_to_page_returns_none_for_degenerate_bbox(bbox in degenerate_bbox(), page in (10.0f32..40.0, 10.0f32..40.0)) {
+            let (page_w, page_h) = page;
+            prop_assert!(clamp_to_page(&bbox, page_w, page_h).is_none());
+        }
+
+        #[test]
+        fn expand_bbox_stays_within_page_and_contains_bbox(bbox in within_page_bbox()) {
+            let (page_w, page_h) = (50.0f32, 50.0f32);
+            let caps = ExpandCaps::default();
+            let out = expand_bbox(&bbox, &[], page_w, page_h, caps);
+            // The expansion never shrinks the original box...
+            prop_assert!(out.x1 <= bbox.x1);
+            prop_assert!(out.y1 <= bbox.y1);
+            prop_assert!(out.x2 >= bbox.x2);
+            prop_assert!(out.y2 >= bbox.y2);
+            // ...and never leaves the page.
+            prop_assert!(out.x1 >= 0.0);
+            prop_assert!(out.y1 >= 0.0);
+            prop_assert!(out.x2 <= page_w);
+            prop_assert!(out.y2 <= page_h);
+        }
+
+        #[test]
+        fn inner_area_stays_within_area_and_page(area in within_page_bbox(), padding in 0f32..10.0, page in (30.0f32..50.0, 30.0f32..50.0)) {
+            let (page_w, page_h) = page;
+            let out = inner_area(&area, padding, page_w, page_h);
+            // The inset stays inside the area...
+            prop_assert!(out.x1 >= area.x1);
+            prop_assert!(out.x2 <= area.x2);
+            prop_assert!(out.y1 >= area.y1);
+            prop_assert!(out.y2 <= area.y2);
+            // ...and inside the page.
+            prop_assert!(out.x1 >= 0.0);
+            prop_assert!(out.y1 >= 0.0);
+            prop_assert!(out.x2 <= page_w);
+            prop_assert!(out.y2 <= page_h);
+        }
+
+        #[test]
+        fn bright_expand_bbox_matches_expand_when_all_bright(bbox in within_page_bbox()) {
+            let (page_w, page_h) = (50.0f32, 50.0f32);
+            let caps = ExpandCaps::default();
+            let candidate = expand_bbox(&bbox, &[], page_w, page_h, caps);
+            let bright = bright_expand_bbox(&bbox, &[], page_w, page_h, caps, |_, _| true);
+            prop_assert_eq!(bright, candidate);
+        }
+    }
+}
