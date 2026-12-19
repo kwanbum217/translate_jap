@@ -131,6 +131,41 @@ struct EngineInner {
 ///
 /// Cheap to clone; all clones share one LLM semaphore (permit = 1) so at
 /// most one Ollama request is ever in flight, across pages and jobs.
+/// Most consecutive repeats of one 1..=4 char unit kept in LLM input.
+const MAX_REPEATS: usize = 4;
+
+/// Shorten OCR runaway repetition (`ああああ…` x199, `いやいや…`) to
+/// [`MAX_REPEATS`] repeats of the unit. Such runs make the model loop until
+/// Ollama aborts with `token repeat limit`; a few repeats carry the same sound.
+fn collapse_repeats(text: &str) -> String {
+    let mut chars: Vec<char> = text.chars().collect();
+    for unit in 1..=4usize {
+        let mut out: Vec<char> = Vec::with_capacity(chars.len());
+        let mut i = 0;
+        while i < chars.len() {
+            if i + unit <= chars.len() {
+                let mut reps = 1;
+                while i + (reps + 1) * unit <= chars.len()
+                    && chars[i + reps * unit..i + (reps + 1) * unit] == chars[i..i + unit]
+                {
+                    reps += 1;
+                }
+                if reps > MAX_REPEATS {
+                    for _ in 0..MAX_REPEATS {
+                        out.extend_from_slice(&chars[i..i + unit]);
+                    }
+                    i += reps * unit;
+                    continue;
+                }
+            }
+            out.push(chars[i]);
+            i += 1;
+        }
+        chars = out;
+    }
+    chars.into_iter().collect()
+}
+
 /// Env switch for the translation memory (`0`/`off`/`false`/`no` disable it).
 const MEMORY_ENV: &str = "TRANSLATE_JAP_TM";
 /// Env override of the Ollama embedding model used for fuzzy memory matches.
@@ -1595,7 +1630,7 @@ impl PageEngine {
                 .iter()
                 .map(|r| llm::RegionInput {
                     id: r.idx as i64,
-                    jp: r.jp.clone().unwrap_or_default(),
+                    jp: collapse_repeats(&r.jp.clone().unwrap_or_default()),
                     class: r.class.as_str().to_string(),
                 })
                 .collect(),
@@ -2330,6 +2365,90 @@ mod tests {
             .await
             .is_empty());
         assert!(engine.build_memory(&book.id, &[]).await.is_empty());
+    }
+
+    // -- OCR repeat collapsing ---------------------------------------------
+
+    #[test]
+    fn collapse_repeats_shortens_long_single_char_runs() {
+        let long = "あ".repeat(199);
+        assert_eq!(collapse_repeats(&long), "ああああ");
+        assert_eq!(
+            collapse_repeats(&format!("ああ、{}っ", "あ".repeat(60))),
+            "ああ、ああああっ"
+        );
+    }
+
+    #[test]
+    fn collapse_repeats_shortens_repeated_short_units() {
+        assert_eq!(collapse_repeats(&"いやいや".repeat(10)), "いやいやいやいや");
+        assert_eq!(collapse_repeats(&"ハ".repeat(150)), "ハハハハ");
+    }
+
+    #[test]
+    fn collapse_repeats_keeps_ordinary_text_untouched() {
+        for t in [
+            "こんにちは",
+            "ははは",
+            "ああああ",
+            "……っ",
+            "えっ?!",
+            "",
+            "山姫が逃げろ！",
+        ] {
+            assert_eq!(collapse_repeats(t), t, "{t:?}");
+        }
+        assert_eq!(collapse_repeats("..........."), "....");
+    }
+
+    #[test]
+    fn collapse_repeats_is_idempotent_and_never_longer() {
+        for t in [
+            "あ".repeat(50),
+            "ああ、".repeat(9),
+            "abcabcabcabcabcabc".to_string(),
+        ] {
+            let once = collapse_repeats(&t);
+            assert!(once.chars().count() <= t.chars().count());
+            assert_eq!(collapse_repeats(&once), once);
+        }
+    }
+
+    #[tokio::test]
+    async fn translate_targets_sends_collapsed_repeats_to_the_llm() {
+        // A cache entry stored for the collapsed text is hit by a region whose
+        // OCR text is a 199-char run, so the LLM sees the collapsed form.
+        let (engine, store, cfg) = deferred_engine("collapse");
+        let region = core_region("p0", 0, &"あ".repeat(199));
+        let input = llm::PageInput {
+            regions: vec![llm::RegionInput {
+                id: 0,
+                jp: "ああああ".to_string(),
+                class: "speech".to_string(),
+            }],
+            glossary: vec![],
+            previous: vec![],
+            memory: Vec::new(),
+        };
+        let key = llm::cache_key(&cfg.ollama_model, &input);
+        store
+            .cache_put(
+                &key,
+                &serialize_translations(&[(0, "아아아아".to_string())]),
+            )
+            .unwrap();
+        let (translations, hit) = engine
+            .translate_targets(
+                "book-x",
+                &[region],
+                vec![],
+                false,
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("collapsed text must hit the cache");
+        assert!(hit);
+        assert_eq!(translations, vec![(0, "아아아아".to_string())]);
     }
 
     #[tokio::test]
