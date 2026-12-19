@@ -5,7 +5,9 @@
 //! provider only (CoreML is not used unless `TRANSLATE_JAP_ML_EP=coreml` is
 //! set).
 
-use ort::ep::{CoreML, ExecutionProviderDispatch, CPU};
+#[cfg(target_os = "macos")]
+use ort::ep::CoreML;
+use ort::ep::{ExecutionProviderDispatch, CPU};
 use ort::session::builder::AutoDevicePolicy;
 
 use crate::error::{MlError, Result};
@@ -89,8 +91,21 @@ pub fn lama_ep_selection_from_env() -> Result<EpSelection> {
 pub fn execution_providers(selection: EpSelection) -> Vec<ExecutionProviderDispatch> {
     match selection {
         EpSelection::Cpu => vec![CPU::default().build()],
-        EpSelection::CoreMl => vec![CoreML::default().build(), CPU::default().build()],
+        EpSelection::CoreMl => coreml_providers(),
     }
+}
+
+/// CoreML first, CPU as the stable fallback (macOS builds only).
+#[cfg(target_os = "macos")]
+fn coreml_providers() -> Vec<ExecutionProviderDispatch> {
+    vec![CoreML::default().build(), CPU::default().build()]
+}
+
+/// CoreML does not exist off macOS (the `ort` feature is macOS-only): fall back to CPU.
+#[cfg(not(target_os = "macos"))]
+fn coreml_providers() -> Vec<ExecutionProviderDispatch> {
+    tracing::warn!("CoreML execution provider requested but unavailable on this OS; using CPU");
+    vec![CPU::default().build()]
 }
 
 #[cfg(test)]
@@ -167,6 +182,15 @@ mod tests {
         assert_eq!(eps[0].name(), "CPUExecutionProvider");
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn execution_providers_coreml_falls_back_to_cpu_off_macos() {
+        let eps = execution_providers(EpSelection::CoreMl);
+        assert_eq!(eps.len(), 1);
+        assert_eq!(eps[0].name(), "CPUExecutionProvider");
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn execution_providers_coreml_includes_coreml_and_cpu() {
         let eps = execution_providers(EpSelection::CoreMl);
